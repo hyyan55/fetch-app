@@ -62,7 +62,11 @@ jobs:
           # later steps, so the bare `sdkmanager` command is not found here
           # ("sdkmanager: command not found", exit 127).
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "platforms;android-35" "platforms;android-37" \
+          # NOTE: platforms;android-37 is NOT installed — sdkmanager reports
+          # "Failed to find package 'platforms;android-37'" (exit 1). The
+          # Capacitor template compiles against SDK 35, so android-34/35 are
+          # sufficient.
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "platforms;android-35" \
             "build-tools;35.0.0" "cmdline-tools;latest"
       - name: Install dependencies
         run: npm ci
