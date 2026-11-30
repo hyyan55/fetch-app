@@ -92,7 +92,7 @@ jobs:
           # C6:FA:BB:1F:8C:E9:7C:FB:04:36:8D:2F:1C:82:28:59:F1:EA:65:F4
           keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -i "SHA1"
 
-            - name: Make gradlew executable
+      - name: Make gradlew executable
         working-directory: android
         run: chmod +x gradlew
 
