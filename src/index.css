@@ -1,0 +1,73 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --fetch-navy: #0B2239;
+    --fetch-blue: #146C94;
+    --fetch-turquoise: #19A7CE;
+    --fetch-sky: #7FD1E8;
+    --fetch-light: #F2F7F9;
+    --fetch-white: #FFFFFF;
+  }
+
+  html {
+    font-family: 'Cairo', 'Tajawal', system-ui, -apple-system, sans-serif;
+    direction: rtl;
+  }
+
+  body {
+    font-family: 'Cairo', 'Tajawal', system-ui, -apple-system, sans-serif;
+    background-color: #F2F7F9;
+    color: #0B2239;
+    overflow-x: hidden;
+  }
+
+  html.dark body {
+    background-color: #071524;
+    color: #F2F7F9;
+  }
+}
+
+.fetch-gradient {
+  background: linear-gradient(135deg, #0B2239 0%, #146C94 55%, #19A7CE 100%);
+}
+
+.fetch-btn-gradient {
+  background: linear-gradient(135deg, #146C94 0%, #19A7CE 100%);
+}
+
+.fetch-btn-gradient:hover {
+  background: linear-gradient(135deg, #0B2239 0%, #146C94 45%, #19A7CE 100%);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(20, 108, 148, 0.25);
+  border-radius: 9999px;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: rgba(127, 209, 232, 0.25);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
