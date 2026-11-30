@@ -292,7 +292,9 @@ export const AnalysisSheet: React.FC<AnalysisSheetProps> = ({
                         {fmt.label}
                       </p>
                       <p className="text-[11px] text-[#146C94] dark:text-[#7FD1E8] mt-0.5 tabular-nums">
-                        {formatMb(fmt.estimatedSizeMb)}
+                        {fmt.estimatedSizeMb > 0
+                          ? formatMb(fmt.estimatedSizeMb)
+                          : (fmt.resolution ?? '—')}
                       </p>
                     </div>
                     <span

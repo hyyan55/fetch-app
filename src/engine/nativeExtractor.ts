@@ -59,25 +59,30 @@ function buildFormats(formats: NativeVideoFormat[]): MediaFormatOption[] {
 
   const bestAudioBytes = audioOnly.reduce((max, f) => Math.max(max, f.filesize || 0), 0);
 
-  // One entry per distinct height, best (largest) stream wins.
-  const byHeight = new Map<number, NativeVideoFormat>();
+  // One entry per distinct quality, best (largest) stream wins.
+  // Quality is the SHORTER edge: a vertical 1080x1920 video is 1080p,
+  // not "1920p" — labelling by raw height mislabels every vertical video
+  // (Facebook/TikTok/Shorts) as a higher quality than it really is.
+  const byQuality = new Map<number, NativeVideoFormat>();
   for (const f of [...videoOnly, ...combined]) {
-    const prev = byHeight.get(f.height);
-    if (!prev || (f.filesize || 0) > (prev.filesize || 0)) byHeight.set(f.height, f);
+    const q = f.width > 0 ? Math.min(f.width, f.height) : f.height;
+    const prev = byQuality.get(q);
+    if (!prev || (f.filesize || 0) > (prev.filesize || 0)) byQuality.set(q, f);
   }
-  const heights = [...byHeight.keys()].sort((a, b) => b - a).slice(0, 5);
-  for (const h of heights) {
-    const f = byHeight.get(h)!;
+  const qualities = [...byQuality.keys()].sort((a, b) => b - a).slice(0, 5);
+  for (const q of qualities) {
+    const f = byQuality.get(q)!;
     const hasAudio = f.acodec && f.acodec !== 'none';
     const size = bytesToMb((f.filesize || 0) + (hasAudio ? 0 : bestAudioBytes));
     out.push({
       id: hasAudio ? f.formatId : `${f.formatId}+bestaudio`,
       mediaType: 'video',
-      label: `${h}p • MP4`,
-      shortFormat: `MP4 (${h}p)`,
+      label: `${q}p • MP4`,
+      shortFormat: `MP4 (${q}p)`,
       extension: 'mp4',
-      quality: `${h}p`,
+      quality: `${q}p`,
       estimatedSizeMb: size,
+      resolution: f.width > 0 && f.height > 0 ? `${f.width}×${f.height}` : undefined,
     });
   }
 

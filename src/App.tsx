@@ -25,6 +25,7 @@ import {
   type NativeFileEntry,
 } from '@/src/native/downloader';
 import { Network } from '@capacitor/network';
+import { Clipboard } from '@capacitor/clipboard';
 
 import { Header } from '@/src/components/Header';
 import { SideDrawer } from '@/src/components/SideDrawer';
@@ -193,6 +194,40 @@ export default function App() {
     }
   }, []);
 
+  // Clipboard text: native plugin first (navigator.clipboard is unreliable
+  // inside a WebView); web fallback for the browser preview.
+  const readClipboardText = useCallback(async (): Promise<string> => {
+    if (isNativeAndroid()) {
+      try {
+        const { value } = await Clipboard.read();
+        if (value) return value;
+      } catch {
+        // Fall through to the web API.
+      }
+    }
+    return navigator.clipboard.readText();
+  }, []);
+
+  // Auto-paste a copied link into the empty URL field (on launch, when the
+  // app regains focus, and when returning to Home). Never overwrites what
+  // he's typing, and never re-pastes the same link after he clears the
+  // field on purpose.
+  const lastAutoPastedRef = useRef<string | null>(null);
+  const autoPasteFromClipboard = useCallback(async () => {
+    if (!isNativeAndroid() || screen !== 'home') return;
+    if (urlInput.trim()) return;
+    try {
+      const text = (await readClipboardText()).trim();
+      if (!text || !/^https?:\/\//i.test(text)) return;
+      if (text === lastAutoPastedRef.current) return;
+      lastAutoPastedRef.current = text;
+      setUrlInput(text);
+      setAnalysisError(null);
+    } catch {
+      // Clipboard unreadable; the paste button remains.
+    }
+  }, [readClipboardText, screen, urlInput]);
+
   // Persist to localStorage
   useEffect(() => {
     try {
@@ -347,15 +382,18 @@ export default function App() {
 
   // Re-check All Files Access when the app regains focus (the user returns
   // from the Settings toggle) and reload statuses if that screen is open.
+  // Also auto-pastes a freshly copied link into the empty URL field.
   useEffect(() => {
     if (!isNativeAndroid()) return;
+    void autoPasteFromClipboard();
     const onFocus = () => {
       void checkStorageAccess();
+      void autoPasteFromClipboard();
       if (screen === 'whatsapp_statuses') void loadStatuses(settings.whatsappFolder);
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [checkStorageAccess, loadStatuses, screen, settings.whatsappFolder]);
+  }, [checkStorageAccess, loadStatuses, screen, settings.whatsappFolder, autoPasteFromClipboard]);
 
   const handleChooseStatusesFolder = useCallback(async () => {
     if (!isNativeAndroid()) return;
@@ -586,7 +624,7 @@ export default function App() {
   // Link Actions
   const handlePaste = async () => {
     try {
-      const text = await navigator.clipboard.readText();
+      const text = await readClipboardText();
       if (text && text.trim()) {
         setUrlInput(text.trim());
         setAnalysisError(null);
