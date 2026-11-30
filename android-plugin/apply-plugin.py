@@ -74,10 +74,24 @@ def main() -> None:
         old_main.unlink()
         print("  removed: MainActivity.java (replaced by Kotlin version)")
 
-    # AGP 9.0+ has Kotlin built in — no Kotlin Gradle plugin, no classpath.
-    # Only the stdlib + youtubedl dependencies are added below.
     print("apply-plugin: patching app/build.gradle")
     app_gradle = ANDROID_DIR / "app/build.gradle"
+    # AGP 9 forbids android:extractNativeLibs in the manifest when ABI splits
+    # are used (packageDebug fails: "Avoid setting extractNativeLibs=true
+    # explicitly in AndroidManifest.xml"). The sanctioned replacement is
+    # packagingOptions.jniLibs.useLegacyPackaging in app/build.gradle, which
+    # extracts the .so files to the lib dir at install — yt-dlp needs the
+    # ffmpeg binary as a real file (ProcessBuilder), not mmap'd from the APK.
+    insert_once(
+        app_gradle,
+        "    compileSdk = rootProject.ext.compileSdkVersion",
+        "\n    packagingOptions {\n"
+        "        jniLibs {\n"
+        "            useLegacyPackaging = true\n"
+        "        }\n"
+        "    }",
+        "useLegacyPackaging",
+    )
     insert_once(
         app_gradle,
         "    implementation project(':capacitor-android')",
@@ -106,22 +120,19 @@ def main() -> None:
         "universalApk false",
     )
 
-    print("apply-plugin: patching AndroidManifest.xml (extractNativeLibs)")
+    # The manifest must NOT carry android:extractNativeLibs (AGP 9 rejects
+    # it at package time when ABI splits are used — see packagingOptions
+    # above). Strip it if a previous script version added it.
+    print("apply-plugin: checking AndroidManifest.xml (no extractNativeLibs)")
     manifest = ANDROID_DIR / "app/src/main/AndroidManifest.xml"
     text = manifest.read_text(encoding="utf-8")
     if "extractNativeLibs" in text:
-        print("  skip (already applied): extractNativeLibs")
-    else:
-        anchor = '    <application\n'
-        if anchor not in text:
-            fail("anchor not found in AndroidManifest.xml: <application")
-        text = text.replace(
-            anchor,
-            '    <application\n        android:extractNativeLibs="true"\n',
-            1,
-        )
+        text = text.replace(' android:extractNativeLibs="true"', "")
+        text = text.replace('\n        android:extractNativeLibs="true"', "")
         manifest.write_text(text, encoding="utf-8")
-        print("  patched: AndroidManifest.xml (+extractNativeLibs)")
+        print("  removed: android:extractNativeLibs from AndroidManifest.xml")
+    else:
+        print("  ok: no extractNativeLibs in AndroidManifest.xml")
 
     print("apply-plugin: OK")
 
