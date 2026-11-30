@@ -136,7 +136,8 @@ export default function App() {
 
   // All Files Access (Android 11+): null = not checked yet.
   const [allFilesAccess, setAllFilesAccess] = useState<boolean | null>(null);
-  const [storageBannerDismissed, setStorageBannerDismissed] = useState(false);
+  // Permission gate dismissed for this session only ("لاحقاً").
+  const [permissionGateDismissed, setPermissionGateDismissed] = useState(false);
 
   // Engine status (real yt-dlp version from the native plugin)
   const [engineVersion, setEngineVersion] = useState('');
@@ -590,9 +591,7 @@ export default function App() {
           // Never fail silently: show the REAL reason and keep a failed
           // record in history, so a failed download is visible instead of
           // an empty screen under a "started" toast.
-          showToast(
-            `${STRINGS.toasts.downloadFailed} ${pluginErrorMessage(err, 'فشل التنزيل')}`
-          );
+          showToast(pluginErrorMessage(err, 'فشل التنزيل — حاول مجدداً'));
           setHistory((prev) => [
             {
               id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -1148,34 +1147,49 @@ export default function App() {
           currentTrack && screen !== 'player' ? 'pb-24' : 'pb-10'
         }`}
       >
+        {/* Permission gate: asked on entry while All Files Access is missing,
+            with the WHY up front. Dismissing ("لاحقاً") hides it for this
+            session only; it asks again on the next launch until granted. */}
+        {isNativeAndroid() && allFilesAccess === false && !permissionGateDismissed && (
+          <div className="fixed inset-0 z-50 bg-[#0B2239]/85 backdrop-blur-sm flex items-center justify-center p-5">
+            <div className="w-full max-w-sm bg-white dark:bg-[#0B2239] rounded-3xl border border-[#146C94]/20 dark:border-[#7FD1E8]/20 shadow-2xl p-6 text-center space-y-3">
+              <h2 className="text-base font-extrabold text-[#0B2239] dark:text-white">
+                {STRINGS.storage.gateTitle}
+              </h2>
+              <p className="text-xs sm:text-sm text-[#0B2239]/70 dark:text-[#F2F7F9]/70 leading-7">
+                {STRINGS.storage.gateBody}
+              </p>
+              <div className="text-right bg-[#F2F7F9] dark:bg-[#146C94]/20 rounded-2xl p-4 space-y-2">
+                <p className="text-xs text-[#0B2239] dark:text-white leading-6">
+                  • {STRINGS.storage.gateReason1}
+                </p>
+                <p className="text-xs text-[#0B2239] dark:text-white leading-6">
+                  • {STRINGS.storage.gateReason2}
+                </p>
+              </div>
+              <p className="text-[11px] text-[#0B2239]/50 dark:text-[#F2F7F9]/50 leading-6">
+                {STRINGS.storage.gatePrivacy}
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleRequestAllFilesAccess()}
+                className="w-full min-h-[48px] rounded-2xl fetch-btn-gradient text-white text-sm font-extrabold shadow-sm hover:opacity-90 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                {STRINGS.storage.grantButton}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPermissionGateDismissed(true)}
+                className="w-full min-h-[44px] rounded-2xl bg-[#F2F7F9] dark:bg-[#146C94]/20 text-[#0B2239] dark:text-white text-xs font-bold hover:bg-[#E8F0F3] dark:hover:bg-[#146C94]/30 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                {STRINGS.storage.grantLater}
+              </button>
+            </div>
+          </div>
+        )}
+
         {screen === 'home' && (
           <>
-            {isNativeAndroid() && allFilesAccess === false && !storageBannerDismissed && (
-              <div className="mb-4 bg-white dark:bg-[#0B2239] rounded-2xl border border-[#D5B45C]/50 shadow-xs p-4">
-                <p className="text-sm font-extrabold text-[#0B2239] dark:text-white">
-                  {STRINGS.storage.grantTitle}
-                </p>
-                <p className="text-xs text-[#0B2239]/60 dark:text-[#F2F7F9]/60 leading-6 mt-1">
-                  {STRINGS.storage.grantBody}
-                </p>
-                <div className="flex gap-2 mt-3">
-                  <button
-                    type="button"
-                    onClick={() => void handleRequestAllFilesAccess()}
-                    className="flex-1 min-h-[44px] rounded-xl fetch-btn-gradient text-white text-xs font-extrabold cursor-pointer"
-                  >
-                    {STRINGS.storage.grantButton}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStorageBannerDismissed(true)}
-                    className="px-4 min-h-[44px] rounded-xl bg-[#F2F7F9] dark:bg-[#146C94]/20 text-[#0B2239] dark:text-white text-xs font-bold cursor-pointer"
-                  >
-                    {STRINGS.storage.grantLater}
-                  </button>
-                </div>
-              </div>
-            )}
             <HomeScreen
               urlInput={urlInput}
               onUrlChange={(val) => {

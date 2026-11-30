@@ -71,6 +71,12 @@ class DownloaderPlugin : Plugin() {
         return true
     }
 
+    /** Never reject with a bare Exception: when its message is null/empty
+     * Capacitor surfaces the error CODE ("download_failed") as the message
+     * and the user sees a code instead of a reason. */
+    private fun errMessage(e: Exception, fallback: String): String =
+        e.message?.takeIf { it.isNotBlank() } ?: fallback
+
     private fun downloadsDir(): File {
         val dir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
@@ -199,7 +205,7 @@ class DownloaderPlugin : Plugin() {
                     put("path", found.absolutePath)
                 })
             } catch (e: Exception) {
-                call.reject("list_failed", e)
+                call.reject("list_failed", errMessage(e, "تعذّر قراءة الملفات"))
             }
         }.start()
     }
@@ -219,7 +225,7 @@ class DownloaderPlugin : Plugin() {
                     put("initError", initError)
                 })
             } catch (e: Exception) {
-                call.reject("version_failed", e)
+                call.reject("version_failed", errMessage(e, "تعذّر قراءة إصدار المحرك"))
             }
         }.start()
     }
@@ -235,7 +241,7 @@ class DownloaderPlugin : Plugin() {
                 )
                 call.resolve(JSObject().apply { put("status", status?.name ?: "unknown") })
             } catch (e: Exception) {
-                call.reject("update_failed", e)
+                call.reject("update_failed", errMessage(e, "فشل تحديث المحرك"))
             }
         }.start()
     }
@@ -293,11 +299,11 @@ class DownloaderPlugin : Plugin() {
                     put("formats", formatsJson)
                 })
             } catch (e: YoutubeDLException) {
-                call.reject("extract_failed", e)
+                call.reject("extract_failed", errMessage(e, "تعذّر تحليل الرابط — تحقق من الرابط والاتصال وحاول مجدداً"))
             } catch (e: InterruptedException) {
-                call.reject("cancelled", e)
+                call.reject("cancelled", errMessage(e, "تم الإلغاء"))
             } catch (e: Exception) {
-                call.reject("extract_failed", e)
+                call.reject("extract_failed", errMessage(e, "تعذّر تحليل الرابط — تحقق من الرابط والاتصال وحاول مجدداً"))
             }
         }.start()
     }
@@ -423,11 +429,11 @@ class DownloaderPlugin : Plugin() {
                     put("dir", outDir.absolutePath)
                 })
             } catch (e: YoutubeDLException) {
-                call.reject("download_failed", e)
+                call.reject("download_failed", errMessage(e, "فشل التنزيل — تحقق من الرابط والاتصال وحاول مجدداً"))
             } catch (e: InterruptedException) {
-                call.reject("cancelled", e)
+                call.reject("cancelled", errMessage(e, "تم الإلغاء"))
             } catch (e: Exception) {
-                call.reject("download_failed", e)
+                call.reject("download_failed", errMessage(e, "فشل التنزيل — تحقق من الرابط والاتصال وحاول مجدداً"))
             }
         }.start()
     }
@@ -477,7 +483,7 @@ class DownloaderPlugin : Plugin() {
                 }
                 call.resolve(JSObject().apply { put("files", arr) })
             } catch (e: Exception) {
-                call.reject("scan_failed", e)
+                call.reject("scan_failed", errMessage(e, "تعذّر قراءة مجلد التنزيلات"))
             }
         }.start()
     }
@@ -497,7 +503,7 @@ class DownloaderPlugin : Plugin() {
                 }?.forEach { it.delete() }
                 call.resolve(JSObject().apply { put("deleted", ok) })
             } catch (e: Exception) {
-                call.reject("delete_failed", e)
+                call.reject("delete_failed", errMessage(e, "تعذّر حذف الملف"))
             }
         }.start()
     }
@@ -538,7 +544,7 @@ class DownloaderPlugin : Plugin() {
                     put("thumbPath", newThumb)
                 })
             } catch (e: Exception) {
-                call.reject("rename_failed", e)
+                call.reject("rename_failed", errMessage(e, "تعذّرت إعادة التسمية"))
             }
         }.start()
     }
@@ -579,7 +585,7 @@ class DownloaderPlugin : Plugin() {
                     put("size", out.length())
                 })
             } catch (e: Exception) {
-                call.reject("convert_failed", e)
+                call.reject("convert_failed", errMessage(e, "فشل تحويل الملف إلى MP3"))
             }
         }.start()
     }
@@ -603,7 +609,7 @@ class DownloaderPlugin : Plugin() {
                 }
                 call.resolve(JSObject().apply { put("deleted", count) })
             } catch (e: Exception) {
-                call.reject("clear_failed", e)
+                call.reject("clear_failed", errMessage(e, "تعذّر مسح الملفات المؤقتة"))
             }
         }.start()
     }
@@ -629,7 +635,7 @@ class DownloaderPlugin : Plugin() {
                 }
                 call.resolve(JSObject().apply { put("path", target.absolutePath) })
             } catch (e: Exception) {
-                call.reject("cache_failed", e)
+                call.reject("cache_failed", errMessage(e, "تعذّر قراءة ملف الحالة"))
             }
         }.start()
     }
@@ -710,7 +716,7 @@ class DownloaderPlugin : Plugin() {
                 }
                 call.resolve(JSObject().apply { put("statuses", arr) })
             } catch (e: Exception) {
-                call.reject("list_failed", e)
+                call.reject("list_failed", errMessage(e, "تعذّر قراءة الملفات"))
             }
         }.start()
     }
@@ -752,7 +758,7 @@ class DownloaderPlugin : Plugin() {
                     put("size", target.length())
                 })
             } catch (e: Exception) {
-                call.reject("save_failed", e)
+                call.reject("save_failed", errMessage(e, "تعذّر حفظ الحالة"))
             }
         }.start()
     }

@@ -132,12 +132,53 @@ export const Downloader = registerPlugin<DownloaderPlugin>('Downloader');
 
 export const isNativeAndroid = (): boolean => Capacitor.getPlatform() === 'android';
 
-/** Human-readable message for a plugin rejection (Capacitor wraps errors). */
+/** Human-readable message for a plugin rejection (Capacitor wraps errors).
+ * A bare error code (e.g. "download_failed") is NEVER a reason: the user
+ * sees the Arabic text for the code instead. Known yt-dlp error fragments
+ * are translated too, so the toast carries the real reason in Arabic. */
+const PLUGIN_CODE_MESSAGES: Record<string, string> = {
+  storage_permission:
+    'التنزيل يحتاج صلاحية الوصول لكل الملفات — امنحها من إعدادات التطبيق ثم أعد المحاولة',
+  engine_not_ready: 'محرك التنزيل ما زال يتهيأ — انتظر لحظات وحاول مجدداً',
+  download_failed: 'فشل التنزيل — تحقق من الرابط والاتصال وحاول مجدداً',
+  extract_failed: 'تعذّر تحليل الرابط — تحقق من الرابط والاتصال وحاول مجدداً',
+  missing_url: 'الرابط غير صحيح',
+  invalid_url: 'الرابط غير صالح — الصق رابطاً يبدأ بـ http',
+  cancelled: 'تم إلغاء التنزيل',
+  save_failed: 'تعذّر حفظ الحالة',
+  list_failed: 'تعذّر قراءة الملفات',
+};
+
+const YTDLP_ERROR_TRANSLATIONS: Array<[string, string]> = [
+  [
+    "Sign in to confirm you're not a bot",
+    'يوتيوب طلب تأكيد أنك لست روبوتاً — جرّب رابطاً آخر أو أعد المحاولة لاحقاً',
+  ],
+  ['Video unavailable', 'الفيديو غير متاح'],
+  ['Private video', 'الفيديو خاص ولا يمكن تنزيله'],
+  ['This video is no longer available', 'الفيديو لم يعد متاحاً'],
+  ['Unsupported URL', 'الرابط غير مدعوم'],
+  ['Unable to download', 'تعذّر تنزيل هذا الرابط'],
+  ['Network is unreachable', 'لا يوجد اتصال بالشبكة — تحقق من الاتصال وحاول مجدداً'],
+  ['Name or service not known', 'لا يوجد اتصال بالشبكة — تحقق من الاتصال وحاول مجدداً'],
+];
+
 export function pluginErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message) return err.message;
-  if (typeof err === 'object' && err !== null && 'message' in err) {
-    const m = (err as { message?: unknown }).message;
-    if (typeof m === 'string' && m) return m;
+  const code = (err as { code?: unknown } | null)?.code;
+  const raw = (err as { message?: unknown } | null)?.message;
+  const message = typeof raw === 'string' ? raw.trim() : '';
+  const isBareCode = message !== '' && /^[a-z][a-z0-9_]*$/.test(message);
+  if (typeof code === 'string' && PLUGIN_CODE_MESSAGES[code]) {
+    if (message && !isBareCode && message !== code) return translateYtdlpError(message);
+    return PLUGIN_CODE_MESSAGES[code];
   }
+  if (message && !isBareCode) return translateYtdlpError(message);
   return fallback;
+}
+
+function translateYtdlpError(message: string): string {
+  for (const [fragment, arabic] of YTDLP_ERROR_TRANSLATIONS) {
+    if (message.includes(fragment)) return arabic;
+  }
+  return message;
 }

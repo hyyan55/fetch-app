@@ -14,6 +14,7 @@ import { MediaThumbnail } from '@/src/components/MediaThumbnail';
 import { EmptyState } from '@/src/components/ActionModals';
 import { STRINGS } from '@/src/i18n/strings';
 import { formatMb } from '@/src/utils/format';
+import { toDisplaySrc } from '@/src/utils/mediaSrc';
 
 interface WhatsAppStatusesScreenProps {
   statuses: WhatsAppStatusItem[];
@@ -262,16 +263,32 @@ export const WhatsAppStatusesScreen: React.FC<WhatsAppStatusesScreenProps> = ({
               <X className="w-5 h-5" />
             </button>
 
-            <MediaThumbnail
-              src={previewItem.thumbnail}
-              alt={previewItem.title}
-              mediaType={previewItem.type}
-              className="w-full aspect-[4/5] rounded-none"
-            />
+            {previewItem.type === 'video' ? (
+              <video
+                src={toDisplaySrc(previewItem.thumbnail)}
+                controls
+                autoPlay
+                muted
+                loop
+                playsInline
+                className="w-full aspect-[4/5] object-contain bg-black"
+              />
+            ) : (
+              <MediaThumbnail
+                src={previewItem.thumbnail}
+                alt={previewItem.title}
+                mediaType={previewItem.type}
+                className="w-full aspect-[4/5] rounded-none"
+              />
+            )}
 
             <div className="p-4 flex items-center justify-between gap-3 text-white">
               <div className="min-w-0">
-                <p className="text-sm font-bold truncate">{previewItem.title}</p>
+                <p className="text-sm font-bold truncate">
+                  {previewItem.type === 'video'
+                    ? STRINGS.whatsapp.typeVideo
+                    : STRINGS.whatsapp.typeImage}
+                </p>
                 <p className="text-xs text-[#7FD1E8] mt-0.5">
                   {previewItem.senderName} • {previewItem.timeAgo}
                 </p>
