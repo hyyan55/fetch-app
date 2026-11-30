@@ -1,12 +1,24 @@
 #!/usr/bin/env python3
 """Apply FETCH's native Downloader plugin to a freshly generated Capacitor android/ tree.
+
 `npx cap add android` regenerates android/ from scratch on every CI build, so
 hand edits inside android/ would be wiped. This script re-applies them after
 `cap add android` (and after `cap sync`) and before `./gradlew assembleDebug`.
+
+IMPORTANT — AGP 9.0+ has Kotlin built in: do NOT apply the Kotlin Gradle
+plugin (`org.jetbrains.kotlin.android`) and do NOT add the kotlin-gradle-plugin
+classpath. Applying it under AGP 9.4.1 fails the build ("The
+'org.jetbrains.kotlin.android' plugin is no longer required for Kotlin support
+since AGP 9.0") and the failure surfaces as the misleading secondary error
+"project ':app' does not specify `compileSdk`". Kotlin sources compile with
+AGP's built-in Kotlin; only the kotlin-stdlib dependency is needed.
+
 Run from the repo root:  python3 android-plugin/apply-plugin.py
+
 Idempotent: every patch is skipped when its marker is already present, so
 running it twice is safe.
 """
+
 import shutil
 import sys
 from pathlib import Path
@@ -60,44 +72,23 @@ def main() -> None:
     old_main = main_java_dir / "MainActivity.java"
     if old_main.is_file():
         old_main.unlink()
-        print("  removed: MainActivity.java")
+        print("  removed: MainActivity.java (replaced by Kotlin version)")
 
-    print("apply-plugin: patching build.gradle (root)")
-    root_gradle = ANDROID_DIR / "build.gradle"
-    insert_once(
-        root_gradle,
-        "        classpath 'com.google.gms:google-services:4.5.0'",
-        f"\n        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:{KOTLIN_VERSION}'",
-        "kotlin-gradle-plugin",
-    )
-
+    # AGP 9.0+ has Kotlin built in — no Kotlin Gradle plugin, no classpath.
+    # Only the stdlib + youtubedl dependencies are added below.
     print("apply-plugin: patching app/build.gradle")
     app_gradle = ANDROID_DIR / "app/build.gradle"
-    # The Capacitor template may already apply Kotlin (as the legacy
-    # 'kotlin-android' plugin id). Applying it a second time fails the
-    # Gradle build with "Cannot add extension with name 'kotlin', as
-    # there is an extension already registered with that name", so only
-    # add it when no Kotlin plugin is applied yet.
-    app_text = app_gradle.read_text(encoding="utf-8")
-    if "kotlin.android" in app_text or "kotlin-android" in app_text:
-        print("  skip (already applied): kotlin plugin in app/build.gradle")
-    else:
-        insert_once(
-            app_gradle,
-            "apply plugin: 'com.android.application'",
-            "\napply plugin: 'org.jetbrains.kotlin.android'",
-            "kotlin.android",
-        )
     insert_once(
         app_gradle,
         "    implementation project(':capacitor-android')",
-        "\n    implementation 'org.jetbrains.kotlin:kotlin-stdlib'",
-        "kotlin-stdlib",
-    )
-    insert_once(
-        app_gradle,
-        "    implementation 'org.jetbrains.kotlin:kotlin-stdlib'",
-        f"\n    implementation 'com.yausername.youtubedl-android:library:{YTDLP_VERSION}'",
+        "\n    implementation \"org.jetbrains.kotlin:kotlin-stdlib:"
+        + KOTLIN_VERSION
+        + "\""
+        + "\n    def ytdlpVersion = \""
+        + YTDLP_VERSION
+        + "\""
+        + "\n    implementation \"io.github.junkfood02.youtubedl-android:library:$ytdlpVersion\""
+        + "\n    implementation \"io.github.junkfood02.youtubedl-android:ffmpeg:$ytdlpVersion\"",
         "youtubedl-android",
     )
     insert_once(
@@ -114,14 +105,22 @@ def main() -> None:
         "universalApk false",
     )
 
-    print("apply-plugin: patching AndroidManifest.xml")
+    print("apply-plugin: patching AndroidManifest.xml (extractNativeLibs)")
     manifest = ANDROID_DIR / "app/src/main/AndroidManifest.xml"
-    insert_once(
-        manifest,
-        'android:allowBackup="true"',
-        ' android:extractNativeLibs="true"',
-        "extractNativeLibs",
-    )
+    text = manifest.read_text(encoding="utf-8")
+    if "extractNativeLibs" in text:
+        print("  skip (already applied): extractNativeLibs")
+    else:
+        anchor = '    <application\n'
+        if anchor not in text:
+            fail("anchor not found in AndroidManifest.xml: <application")
+        text = text.replace(
+            anchor,
+            '    <application\n        android:extractNativeLibs="true"\n',
+            1,
+        )
+        manifest.write_text(text, encoding="utf-8")
+        print("  patched: AndroidManifest.xml (+extractNativeLibs)")
 
     print("apply-plugin: OK")
 
