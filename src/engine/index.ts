@@ -1,12 +1,9 @@
 import { Extractor } from './extractor';
-import { DemoExtractor } from './demoExtractor';
-// To switch to Android native extraction, import NativeExtractor instead:
-// import { NativeExtractor } from './nativeExtractor';
+import { NativeExtractor } from './nativeExtractor';
 
 /**
  * Single point of configuration for the active Extractor implementation.
- * The UI exclusively consumes `extractor` and never invokes DemoExtractor directly.
+ * FETCH ships with ONE engine: the native yt-dlp extractor. There is no
+ * demo extractor anywhere in the app.
  */
-export const extractor: Extractor = new DemoExtractor();
-// Swap line above with:
-// export const extractor: Extractor = new NativeExtractor();
+export const extractor: Extractor = new NativeExtractor();

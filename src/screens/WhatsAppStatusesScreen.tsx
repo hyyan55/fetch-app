@@ -12,11 +12,13 @@ import { WhatsAppStatusItem } from '@/src/types/media';
 import { MediaThumbnail } from '@/src/components/MediaThumbnail';
 import { EmptyState } from '@/src/components/ActionModals';
 import { STRINGS } from '@/src/i18n/strings';
-import { formatMb } from '@/src/utils/audioSynth';
+import { formatMb } from '@/src/utils/format';
 
 interface WhatsAppStatusesScreenProps {
   statuses: WhatsAppStatusItem[];
   activeFolder: 'standard' | 'business';
+  hasFolder: boolean;
+  onChooseFolder: () => void;
   onChangeFolder: (folder: 'standard' | 'business') => void;
   onSaveStatus: (status: WhatsAppStatusItem) => void;
   onShareStatus: (status: WhatsAppStatusItem) => void;
@@ -25,12 +27,13 @@ interface WhatsAppStatusesScreenProps {
 export const WhatsAppStatusesScreen: React.FC<WhatsAppStatusesScreenProps> = ({
   statuses,
   activeFolder,
+  hasFolder,
+  onChooseFolder,
   onChangeFolder,
   onSaveStatus,
   onShareStatus,
 }) => {
   const [tab, setTab] = useState<'all' | 'image' | 'video'>('all');
-  const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [previewItem, setPreviewItem] = useState<WhatsAppStatusItem | null>(null);
 
   const visibleStatuses = useMemo(() => {
@@ -56,7 +59,7 @@ export const WhatsAppStatusesScreen: React.FC<WhatsAppStatusesScreenProps> = ({
 
         <button
           type="button"
-          onClick={() => setFolderModalOpen(true)}
+          onClick={onChooseFolder}
           className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-white text-[#0B2239] text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm hover:bg-[#F2F7F9] active:scale-95 transition-all shrink-0 cursor-pointer"
         >
           <Folder className="w-4 h-4 text-[#146C94]" />
@@ -88,8 +91,41 @@ export const WhatsAppStatusesScreen: React.FC<WhatsAppStatusesScreenProps> = ({
         ))}
       </div>
 
+      {/* Folder Switcher: standard / business (each has its own picked folder) */}
+      {hasFolder && (
+        <div className="grid grid-cols-2 gap-1.5 p-1 bg-white dark:bg-[#0B2239] rounded-2xl border border-[#146C94]/10 dark:border-[#7FD1E8]/15 shadow-xs">
+          {(
+            [
+              { id: 'standard', label: STRINGS.whatsapp.folderStandard },
+              { id: 'business', label: STRINGS.whatsapp.folderBusiness },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onChangeFolder(opt.id)}
+              className={`min-h-[42px] rounded-xl px-2 text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+                activeFolder === opt.id
+                  ? 'fetch-btn-gradient text-white shadow-xs'
+                  : 'text-[#0B2239]/70 dark:text-[#F2F7F9]/70 hover:bg-[#F2F7F9] dark:hover:bg-[#146C94]/20'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Statuses 2-Column Grid */}
-      {visibleStatuses.length === 0 ? (
+      {!hasFolder ? (
+        <EmptyState
+          icon={<Folder className="w-7 h-7" />}
+          title={STRINGS.whatsapp.noFolderTitle}
+          body={STRINGS.whatsapp.chooseFolderBody}
+          actionLabel={STRINGS.whatsapp.chooseFolder}
+          onAction={onChooseFolder}
+        />
+      ) : visibleStatuses.length === 0 ? (
         <EmptyState
           icon={<ImageIcon className="w-7 h-7" />}
           title={STRINGS.whatsapp.emptyTitle}
@@ -176,45 +212,6 @@ export const WhatsAppStatusesScreen: React.FC<WhatsAppStatusesScreenProps> = ({
               </div>
             </div>
           ))}
-        </div>
-      )}
-
-      {/* Folder Switch Modal */}
-      {folderModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div
-            className="fixed inset-0 bg-[#0B2239]/55 backdrop-blur-xs"
-            onClick={() => setFolderModalOpen(false)}
-          />
-          <div className="relative z-10 w-full max-w-sm bg-white dark:bg-[#0B2239] rounded-3xl p-5 shadow-2xl border border-[#146C94]/15 dark:border-[#7FD1E8]/20 space-y-3">
-            <h3 className="text-base font-bold text-[#0B2239] dark:text-white">
-              {STRINGS.whatsapp.folderModalTitle}
-            </h3>
-
-            {(
-              [
-                { id: 'standard', label: STRINGS.whatsapp.folderStandard },
-                { id: 'business', label: STRINGS.whatsapp.folderBusiness },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  onChangeFolder(opt.id);
-                  setFolderModalOpen(false);
-                }}
-                className={`w-full min-h-[48px] px-3.5 py-2.5 rounded-xl border text-right text-xs font-bold flex items-center justify-between gap-2 cursor-pointer ${
-                  activeFolder === opt.id
-                    ? 'border-[#19A7CE] bg-[#19A7CE]/10 text-[#146C94] dark:text-[#7FD1E8]'
-                    : 'border-[#146C94]/15 dark:border-[#7FD1E8]/15 text-[#0B2239] dark:text-white'
-                }`}
-              >
-                <span>{opt.label}</span>
-                {activeFolder === opt.id && <Check className="w-4 h-4 text-[#19A7CE]" />}
-              </button>
-            ))}
-          </div>
         </div>
       )}
 

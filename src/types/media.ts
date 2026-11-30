@@ -25,6 +25,8 @@ export interface MediaFormatOption {
 
 export interface AnalysedMediaItem {
   id: string;
+  /** yt-dlp video id (used to locate the downloaded file on disk). */
+  videoId?: string;
   title: string;
   author: string;
   album?: string;
@@ -92,6 +94,10 @@ export interface DownloadedMediaItem {
   folderPath: string;
   coverArtEmbedded: boolean;
   accentSeed?: number;
+  /** Absolute on-device path of the downloaded file (real playback/deletion). */
+  filePath?: string;
+  /** Absolute on-device path of the saved cover thumbnail, if any. */
+  thumbPath?: string;
 }
 
 export type HistoryStatus = 'completed' | 'failed' | 'cancelled';
@@ -125,6 +131,8 @@ export interface WhatsAppStatusItem {
   timeAgo: string;
   folder: 'standard' | 'business';
   saved: boolean;
+  /** SAF content:// URI of the real status file on the device. */
+  uri?: string;
 }
 
 export type ThemePreference = 'system' | 'light' | 'dark';

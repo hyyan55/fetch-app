@@ -1,0 +1,621 @@
+package com.fetch.app.plugins
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.provider.DocumentsContract
+import androidx.documentfile.provider.DocumentFile
+import com.getcapacitor.JSArray
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.ActivityCallback
+import com.getcapacitor.annotation.CapacitorPlugin
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLException
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import com.yausername.ffmpeg.FFmpeg
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * Downloader — the REAL FETCH engine.
+ *
+ * Wraps youtubedl-android 0.18.1 (yt-dlp + Python + QuickJS) for analysing and
+ * downloading media from YouTube, TikTok, Instagram, Facebook, X and more,
+ * plus a real FFmpeg binary (libffmpeg.so) for video->MP3 conversion,
+ * plus a Storage Access Framework reader for WhatsApp statuses.
+ *
+ * No demo data anywhere: every method either does the real work on the
+ * device or rejects with an honest error.
+ */
+@CapacitorPlugin(name = "Downloader")
+class DownloaderPlugin : Plugin() {
+
+    private var engineReady = false
+    private var initError: String? = null
+
+    override fun load() {
+        super.load()
+        Thread {
+            try {
+                YoutubeDL.getInstance().init(context)
+                try {
+                    FFmpeg.getInstance().init(context)
+                } catch (e: Exception) {
+                    // FFmpeg is only needed for merging above 720p and MP3
+                    // conversion; extraction of progressive formats still works.
+                    android.util.Log.w("Downloader", "FFmpeg init failed: ${e.message}")
+                }
+                engineReady = true
+            } catch (e: Exception) {
+                initError = e.message ?: e.toString()
+                android.util.Log.e("Downloader", "Engine init failed", e)
+            }
+        }.start()
+    }
+
+    private fun requireReady(call: PluginCall): Boolean {
+        if (!engineReady) {
+            call.reject("engine_not_ready", initError ?: "جارٍ تهيئة محرك التنزيل، حاول بعد لحظات")
+            return false
+        }
+        return true
+    }
+
+    private fun downloadsDir(): File {
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "FETCH"
+        )
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun statusesDir(): File {
+        val dir = File(downloadsDir(), "Statuses")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    // ------------------------------------------------------------------
+    // Engine status / update
+    // ------------------------------------------------------------------
+
+    @PluginMethod
+    fun engineVersion(call: PluginCall) {
+        Thread {
+            try {
+                val version = if (engineReady) YoutubeDL.getInstance().version(context) else ""
+                call.resolve(JSObject().apply {
+                    put("ready", engineReady)
+                    put("version", version)
+                    put("initError", initError)
+                })
+            } catch (e: Exception) {
+                call.reject("version_failed", e)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun updateEngine(call: PluginCall) {
+        val nightly = call.getBoolean("nightly", false) ?: false
+        Thread {
+            try {
+                val status = YoutubeDL.getInstance().updateYoutubeDL(
+                    context,
+                    if (nightly) YoutubeDL.UpdateChannel.NIGHTLY else YoutubeDL.UpdateChannel.STABLE
+                )
+                call.resolve(JSObject().apply { put("status", status.name) })
+            } catch (e: Exception) {
+                call.reject("update_failed", e)
+            }
+        }.start()
+    }
+
+    // ------------------------------------------------------------------
+    // Analyse a URL: real yt-dlp --dump-json (+ flat-playlist probe)
+    // ------------------------------------------------------------------
+
+    @PluginMethod
+    fun extractInfo(call: PluginCall) {
+        val url = call.getString("url") ?: return call.reject("missing_url")
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            return call.reject("invalid_url", "الرابط غير صالح — الصق رابطاً يبدأ بـ http")
+        }
+        if (!requireReady(call)) return
+        Thread {
+            try {
+                val info = YoutubeDL.getInstance().getInfo(url)
+                val formats = info.formats
+                if (formats.isNullOrEmpty()) {
+                    // No formats: maybe a playlist (or an unextractable page).
+                    val playlist = probePlaylist(url)
+                    if (playlist != null) {
+                        call.resolve(playlist)
+                    } else {
+                        call.reject("extract_failed", "تعذّر استخراج أي صيغة قابلة للتنزيل من هذا الرابط")
+                    }
+                    return@Thread
+                }
+                val formatsJson = JSArray()
+                for (f in formats) {
+                    formatsJson.put(JSObject().apply {
+                        put("formatId", f.formatId ?: "")
+                        put("ext", f.ext ?: "")
+                        put("format", f.format ?: "")
+                        put("formatNote", f.formatNote ?: "")
+                        put("height", f.height)
+                        put("width", f.width)
+                        put("fps", f.fps)
+                        put("filesize", if (f.fileSize > 0) f.fileSize else f.fileSizeApproximate)
+                        put("vcodec", f.vcodec ?: "")
+                        put("acodec", f.acodec ?: "")
+                    })
+                }
+                val thumbs = info.thumbnails?.mapNotNull { it.url } ?: emptyList()
+                call.resolve(JSObject().apply {
+                    put("isPlaylist", false)
+                    put("id", info.id ?: "")
+                    put("title", info.title ?: "")
+                    put("uploader", info.uploader ?: "")
+                    put("duration", info.duration)
+                    put("thumbnail", thumbs.lastOrNull() ?: info.thumbnail ?: "")
+                    put("extractor", info.extractor ?: "")
+                    put("webpageUrl", info.webpageUrl ?: url)
+                    put("formats", formatsJson)
+                })
+            } catch (e: YoutubeDLException) {
+                call.reject("extract_failed", e)
+            } catch (e: InterruptedException) {
+                call.reject("cancelled", e)
+            } catch (e: Exception) {
+                call.reject("extract_failed", e)
+            }
+        }.start()
+    }
+
+    /** Runs yt-dlp --flat-playlist --dump-single-json and parses entries. */
+    private fun probePlaylist(url: String): JSObject? {
+        return try {
+            val req = YoutubeDLRequest(url)
+            req.addOption("--flat-playlist")
+            req.addOption("--dump-single-json")
+            req.addOption("--no-download")
+            req.addOption("--no-warnings")
+            val resp = YoutubeDL.getInstance().execute(req)
+            if (resp.exitCode != 0) return null
+            val json = JSONObject(resp.out)
+            val entries = json.optJSONArray("entries") ?: return null
+            if (entries.length() == 0) return null
+            val items = JSArray()
+            for (i in 0 until entries.length()) {
+                val e = entries.optJSONObject(i) ?: continue
+                val thumbs = e.optJSONArray("thumbnails")
+                var thumb = ""
+                if (thumbs != null && thumbs.length() > 0) {
+                    thumb = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url", "") ?: ""
+                }
+                items.put(JSObject().apply {
+                    put("id", e.optString("id", ""))
+                    put("title", e.optString("title", ""))
+                    put("uploader", e.optString("uploader", e.optString("channel", "")))
+                    put("duration", e.optInt("duration", 0))
+                    put("thumbnail", thumb)
+                    put("webpageUrl", e.optString("webpage_url", e.optString("url", "")))
+                })
+            }
+            if (items.length() == 0) return null
+            JSObject().apply {
+                put("isPlaylist", true)
+                put("playlistTitle", json.optString("title", ""))
+                put("extractor", json.optString("extractor", ""))
+                put("items", items)
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Download a real file with live progress
+    // ------------------------------------------------------------------
+
+    @PluginMethod
+    fun download(call: PluginCall) {
+        val url = call.getString("url") ?: return call.reject("missing_url")
+        val taskId = call.getString("taskId") ?: url.hashCode().toString()
+        val videoId = call.getString("videoId") ?: ""
+        val formatId = call.getString("formatId")
+        val audioOnly = call.getBoolean("audioOnly", false) ?: false
+        val embedThumbnail = call.getBoolean("embedThumbnail", false) ?: false
+        if (!requireReady(call)) return
+        Thread {
+            try {
+                val outDir = downloadsDir()
+                if (!outDir.exists() && !outDir.mkdirs()) {
+                    call.reject("download_failed", "تعذّر إنشاء مجلد التنزيلات")
+                    return@Thread
+                }
+                val req = YoutubeDLRequest(url)
+                req.addOption("--no-playlist")
+                req.addOption("--no-warnings")
+                if (audioOnly) {
+                    req.addOption("-f", formatId ?: "bestaudio")
+                    req.addOption("-x")
+                    req.addOption("--audio-format", "mp3")
+                    if (embedThumbnail) req.addOption("--embed-thumbnail")
+                } else if (formatId != null) {
+                    req.addOption("-f", formatId)
+                } else {
+                    req.addOption("-f", "bestvideo[height<=720]+bestaudio/best[height<=720]")
+                }
+                req.addOption("--write-thumbnail")
+                req.addOption("--convert-thumbnails-to", "jpg")
+                req.addOption("-o", File(outDir, "%(id)s.%(ext)s").absolutePath)
+                val resp = YoutubeDL.getInstance().execute(req, taskId) { progress, eta, _line ->
+                    notifyListeners("downloadProgress", JSObject().apply {
+                        put("taskId", taskId)
+                        put("progress", progress)
+                        put("eta", eta)
+                    })
+                }
+                if (resp.exitCode != 0) {
+                    val err = resp.err?.trim()?.takeLast(400) ?: ""
+                    call.reject("download_failed", if (err.isNotEmpty()) err else "فشل التنزيل (رمز الخروج ${resp.exitCode})")
+                    return@Thread
+                }
+                val files = outDir.listFiles() ?: emptyArray()
+                val media = files.firstOrNull {
+                    it.name.startsWith(videoId) &&
+                        (it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov", "mp3", "m4a"))
+                } ?: files.filter {
+                    it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov", "mp3", "m4a")
+                }.maxByOrNull { it.lastModified() }
+                if (media == null) {
+                    call.reject("download_failed", "اكتمل التنزيل لكن لم يتم العثور على الملف")
+                    return@Thread
+                }
+                val base = media.nameWithoutExtension
+                val thumb = files.firstOrNull {
+                    it.nameWithoutExtension == base && it.extension.lowercase() == "jpg"
+                }
+                call.resolve(JSObject().apply {
+                    put("taskId", taskId)
+                    put("path", media.absolutePath)
+                    put("name", media.name)
+                    put("size", media.length())
+                    put("thumbPath", thumb?.absolutePath ?: "")
+                    put("dir", outDir.absolutePath)
+                })
+            } catch (e: YoutubeDLException) {
+                call.reject("download_failed", e)
+            } catch (e: InterruptedException) {
+                call.reject("cancelled", e)
+            } catch (e: Exception) {
+                call.reject("download_failed", e)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun cancel(call: PluginCall) {
+        val taskId = call.getString("taskId") ?: return call.reject("missing_task_id")
+        val destroyed = YoutubeDL.getInstance().destroyProcessById(taskId)
+        call.resolve(JSObject().apply { put("cancelled", destroyed) })
+    }
+
+    // ------------------------------------------------------------------
+    // Real files on disk: library, rename, delete, convert, cleanup
+    // ------------------------------------------------------------------
+
+    @PluginMethod
+    fun scanDownloads(call: PluginCall) {
+        Thread {
+            try {
+                val outDir = downloadsDir()
+                val files = outDir.listFiles() ?: emptyArray()
+                val mediaExts = setOf("mp4", "mkv", "webm", "mov", "mp3", "m4a", "jpg")
+                val arr = JSArray()
+                for (f in files.sortedByDescending { it.lastModified() }) {
+                    if (!f.isFile) continue
+                    val ext = f.extension.lowercase()
+                    if (ext !in mediaExts) continue
+                    // A .jpg next to a media file with the same name is a cover
+                    // thumbnail, not a library item; a standalone .jpg (e.g. a
+                    // saved WhatsApp image) IS a library item.
+                    if (ext == "jpg") {
+                        val isThumb = files.any {
+                            it != f && it.nameWithoutExtension == f.nameWithoutExtension &&
+                                it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov", "mp3", "m4a")
+                        }
+                        if (isThumb) continue
+                    }
+                    val thumb = File(outDir, "${f.nameWithoutExtension}.jpg")
+                    arr.put(JSObject().apply {
+                        put("name", f.name)
+                        put("path", f.absolutePath)
+                        put("size", f.length())
+                        put("modified", f.lastModified())
+                        put("ext", ext)
+                        put("thumbPath", if (thumb.exists() && ext != "jpg") thumb.absolutePath else "")
+                    })
+                }
+                call.resolve(JSObject().apply { put("files", arr) })
+            } catch (e: Exception) {
+                call.reject("scan_failed", e)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun deleteFile(call: PluginCall) {
+        val path = call.getString("path") ?: return call.reject("missing_path")
+        Thread {
+            try {
+                val f = File(path)
+                val base = f.nameWithoutExtension
+                val dir = f.parentFile
+                var ok = true
+                if (f.exists()) ok = f.delete()
+                dir?.listFiles()?.filter {
+                    it.nameWithoutExtension == base && it.extension.lowercase() == "jpg"
+                }?.forEach { it.delete() }
+                call.resolve(JSObject().apply { put("deleted", ok) })
+            } catch (e: Exception) {
+                call.reject("delete_failed", e)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun renameFile(call: PluginCall) {
+        val path = call.getString("path") ?: return call.reject("missing_path")
+        val newName = call.getString("newName")?.trim() ?: return call.reject("missing_name")
+        Thread {
+            try {
+                val f = File(path)
+                if (!f.exists()) {
+                    call.reject("rename_failed", "الملف غير موجود")
+                    return@Thread
+                }
+                val safeName = newName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                val target = File(f.parentFile, safeName)
+                if (target.exists()) {
+                    call.reject("rename_failed", "يوجد ملف بنفس الاسم")
+                    return@Thread
+                }
+                if (!f.renameTo(target)) {
+                    call.reject("rename_failed", "تعذّرت إعادة التسمية")
+                    return@Thread
+                }
+                val oldBase = f.nameWithoutExtension
+                val newBase = target.nameWithoutExtension
+                var newThumb = ""
+                f.parentFile?.listFiles()?.filter {
+                    it.nameWithoutExtension == oldBase && it.extension.lowercase() == "jpg"
+                }?.forEach {
+                    val t = File(it.parentFile, "$newBase.jpg")
+                    if (it.renameTo(t)) newThumb = t.absolutePath
+                }
+                call.resolve(JSObject().apply {
+                    put("path", target.absolutePath)
+                    put("name", target.name)
+                    put("thumbPath", newThumb)
+                })
+            } catch (e: Exception) {
+                call.reject("rename_failed", e)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun convertToMp3(call: PluginCall) {
+        val path = call.getString("path") ?: return call.reject("missing_path")
+        Thread {
+            try {
+                val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+                if (!ffmpegBin.exists() || !ffmpegBin.canExecute()) {
+                    call.reject("convert_failed", "محرك FFmpeg غير متاح على هذا الجهاز")
+                    return@Thread
+                }
+                val input = File(path)
+                if (!input.exists()) {
+                    call.reject("convert_failed", "الملف غير موجود")
+                    return@Thread
+                }
+                val out = File(input.parentFile, "${input.nameWithoutExtension}.mp3")
+                if (out.exists()) {
+                    call.reject("convert_failed", "يوجد ملف MP3 بنفس الاسم")
+                    return@Thread
+                }
+                val proc = ProcessBuilder(
+                    ffmpegBin.absolutePath, "-y", "-i", input.absolutePath,
+                    "-vn", "-c:a", "libmp3lame", "-q:a", "2", out.absolutePath
+                ).redirectErrorStream(true).start()
+                val exit = proc.waitFor()
+                if (exit != 0 || !out.exists() || out.length() == 0L) {
+                    out.delete()
+                    call.reject("convert_failed", "فشل تحويل الملف إلى MP3")
+                    return@Thread
+                }
+                call.resolve(JSObject().apply {
+                    put("path", out.absolutePath)
+                    put("name", out.name)
+                    put("size", out.length())
+                })
+            } catch (e: Exception) {
+                call.reject("convert_failed", e)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun clearTempFiles(call: PluginCall) {
+        Thread {
+            try {
+                val outDir = downloadsDir()
+                var count = 0
+                outDir.listFiles()?.forEach { f ->
+                    val ext = f.extension.lowercase()
+                    if (f.isFile && (ext == "part" || ext == "tmp" || ext == "ytdl" || ext == "temp" ||
+                            f.name.contains(".part-"))) {
+                        if (f.delete()) count++
+                    }
+                }
+                // Cached WhatsApp status thumbnails are regenerable.
+                File(context.cacheDir, "status_thumbs").listFiles()?.forEach { f ->
+                    if (f.delete()) count++
+                }
+                call.resolve(JSObject().apply { put("deleted", count) })
+            } catch (e: Exception) {
+                call.reject("clear_failed", e)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun cacheStatusFile(call: PluginCall) {
+        val uriStr = call.getString("uri") ?: return call.reject("missing_uri")
+        Thread {
+            try {
+                val uri = Uri.parse(uriStr)
+                val cacheDir = File(context.cacheDir, "status_thumbs").apply { mkdirs() }
+                val doc = DocumentFile.fromSingleUri(context, uri)
+                val baseName = (doc?.name ?: "status_${System.currentTimeMillis()}")
+                    .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                val target = File(cacheDir, baseName)
+                if (!target.exists()) {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(target).use { output -> input.copyTo(output) }
+                    } ?: run {
+                        call.reject("cache_failed", "تعذّر قراءة ملف الحالة")
+                        return@Thread
+                    }
+                }
+                call.resolve(JSObject().apply { put("path", target.absolutePath) })
+            } catch (e: Exception) {
+                call.reject("cache_failed", e)
+            }
+        }.start()
+    }
+
+    // ------------------------------------------------------------------
+    // WhatsApp statuses via Storage Access Framework (real files)
+    // ------------------------------------------------------------------
+
+    private fun prefs() = context.getSharedPreferences("fetch_downloader", Activity.MODE_PRIVATE)
+
+    private fun statusesUriKey(folder: String) = "statuses_uri_$folder"
+
+    @PluginMethod
+    fun getStatusesFolder(call: PluginCall) {
+        val folder = call.getString("folder") ?: "standard"
+        val uri = prefs().getString(statusesUriKey(folder), null)
+        call.resolve(JSObject().apply { put("uri", uri) })
+    }
+
+    @PluginMethod
+    fun pickStatusesFolder(call: PluginCall) {
+        val folder = call.getString("folder") ?: "standard"
+        call.put("folder", folder)
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+        }
+        startActivityForResult(call, intent, "onStatusesFolderPicked")
+    }
+
+    @ActivityCallback
+    fun onStatusesFolderPicked(call: PluginCall, result: com.getcapacitor.ActivityResult) {
+        val folder = call.getString("folder") ?: "standard"
+        if (result.resultCode != Activity.RESULT_OK || result.data?.data == null) {
+            call.reject("cancelled", "لم يتم اختيار مجلد")
+            return
+        }
+        val treeUri = result.data!!.data!!
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+        }
+        prefs().edit().putString(statusesUriKey(folder), treeUri.toString()).apply()
+        call.resolve(JSObject().apply {
+            put("uri", treeUri.toString())
+            put("folder", folder)
+        })
+    }
+
+    @PluginMethod
+    fun listStatuses(call: PluginCall) {
+        val folder = call.getString("folder") ?: "standard"
+        Thread {
+            try {
+                val uriStr = prefs().getString(statusesUriKey(folder), null)
+                    ?: return@Thread call.reject("no_folder", "لم يتم اختيار مجلد الحالات بعد")
+                val treeUri = Uri.parse(uriStr)
+                val root = DocumentFile.fromTreeUri(context, treeUri)
+                    ?: return@Thread call.reject("no_folder", "تعذّر الوصول إلى المجلد المختار")
+                val arr = JSArray()
+                for (doc in root.listFiles()) {
+                    if (!doc.isFile) continue
+                    val mime = doc.type ?: ""
+                    if (!mime.startsWith("image/") && !mime.startsWith("video/")) continue
+                    arr.put(JSObject().apply {
+                        put("uri", doc.uri.toString())
+                        put("name", doc.name ?: "")
+                        put("size", doc.length())
+                        put("mime", mime)
+                        put("lastModified", doc.lastModified())
+                        put("type", if (mime.startsWith("video/")) "video" else "image")
+                    })
+                }
+                call.resolve(JSObject().apply { put("statuses", arr) })
+            } catch (e: Exception) {
+                call.reject("list_failed", e)
+            }
+        }.start()
+    }
+
+    @PluginMethod
+    fun saveStatus(call: PluginCall) {
+        val uriStr = call.getString("uri") ?: return call.reject("missing_uri")
+        val name = call.getString("name") ?: "status_${System.currentTimeMillis()}"
+        Thread {
+            try {
+                val uri = Uri.parse(uriStr)
+                val outDir = statusesDir()
+                var target = File(outDir, name)
+                var n = 1
+                while (target.exists()) {
+                    val dot = name.lastIndexOf('.')
+                    val stem = if (dot > 0) name.substring(0, dot) else name
+                    val ext = if (dot > 0) name.substring(dot) else ""
+                    target = File(outDir, "${stem}_$n$ext")
+                    n++
+                }
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(target).use { output -> input.copyTo(output) }
+                } ?: run {
+                    call.reject("save_failed", "تعذّر قراءة ملف الحالة")
+                    return@Thread
+                }
+                call.resolve(JSObject().apply {
+                    put("path", target.absolutePath)
+                    put("name", target.name)
+                    put("size", target.length())
+                })
+            } catch (e: Exception) {
+                call.reject("save_failed", e)
+            }
+        }.start()
+    }
+}

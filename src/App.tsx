@@ -14,20 +14,23 @@ import {
   DEFAULT_SETTINGS,
   INITIAL_DOWNLOADS,
   INITIAL_HISTORY,
-  INITIAL_WHATSAPP_STATUSES,
-} from '@/src/data/demoData';
+} from '@/src/data/appData';
 import { ScreenId, STRINGS } from '@/src/i18n/strings';
-import { formatArabicDate, getPlayableAudioUrl } from '@/src/utils/audioSynth';
+import { formatArabicDate, formatTimeAgo } from '@/src/utils/format';
+import { toDisplaySrc } from '@/src/utils/mediaSrc';
+import {
+  Downloader,
+  isNativeAndroid,
+  pluginErrorMessage,
+  type NativeFileEntry,
+} from '@/src/native/downloader';
+import { Network } from '@capacitor/network';
 
 import { Header } from '@/src/components/Header';
 import { SideDrawer } from '@/src/components/SideDrawer';
 import { AnalysisSheet } from '@/src/components/AnalysisSheet';
 import { MiniPlayerBar } from '@/src/components/MiniPlayerBar';
-import {
-  ConfirmModal,
-  FolderPickerModal,
-  RenameModal,
-} from '@/src/components/ActionModals';
+import { ConfirmModal, RenameModal } from '@/src/components/ActionModals';
 
 import { HomeScreen } from '@/src/screens/HomeScreen';
 import { AllDownloadsScreen } from '@/src/screens/AllDownloadsScreen';
@@ -55,7 +58,6 @@ const STORAGE_KEYS = {
   downloads: 'fetch_downloads_v1',
   history: 'fetch_history_v1',
   settings: 'fetch_settings_v1',
-  whatsapp: 'fetch_whatsapp_v1',
 };
 
 function loadStored<T>(key: string, fallback: T): T {
@@ -66,6 +68,51 @@ function loadStored<T>(key: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+/**
+ * Rebuilds the library from the REAL files in Download/FETCH: the files on
+ * disk are the source of truth. Stored metadata (favourites, display titles)
+ * is merged back by file path; entries whose file is gone are dropped.
+ */
+function mergeScannedFiles(
+  prev: DownloadedMediaItem[],
+  files: NativeFileEntry[],
+  downloadFolder: string,
+): DownloadedMediaItem[] {
+  const prevByPath = new Map(prev.map((d) => [d.filePath, d]));
+  return files.map((f) => {
+    const ext = f.ext.toLowerCase();
+    const mediaType: DownloadedMediaItem['mediaType'] =
+      ext === 'mp3' || ext === 'm4a' ? 'audio' : ext === 'jpg' ? 'image' : 'video';
+    const prevItem = prevByPath.get(f.path);
+    const baseName = f.name.replace(/\.[^.]+$/, '');
+    return {
+      id: prevItem?.id ?? `file-${f.path}`,
+      title: prevItem?.title ?? baseName,
+      author: prevItem?.author ?? '',
+      album: prevItem?.album ?? '',
+      platform: prevItem?.platform ?? 'رابط مباشر',
+      sourceUrl: prevItem?.sourceUrl ?? '',
+      mediaType,
+      extension: (mediaType === 'audio' ? 'mp3' : mediaType === 'image' ? 'jpg' : 'mp4') as DownloadedMediaItem['extension'],
+      qualityLabel: prevItem?.qualityLabel ?? '',
+      formatSummary:
+        prevItem?.formatSummary ??
+        (mediaType === 'audio' ? 'صوت MP3' : mediaType === 'image' ? 'صورة JPG' : 'فيديو MP4'),
+      sizeMb: Number((f.size / 1048576).toFixed(1)),
+      durationSeconds: prevItem?.durationSeconds ?? 0,
+      durationLabel: prevItem?.durationLabel ?? '',
+      thumbnail: f.thumbPath || prevItem?.thumbnail || '',
+      createdAt: f.modified,
+      isFavourite: prevItem?.isFavourite ?? false,
+      folderPath: downloadFolder,
+      coverArtEmbedded: prevItem?.coverArtEmbedded ?? false,
+      accentSeed: prevItem?.accentSeed ?? 2,
+      filePath: f.path,
+      thumbPath: f.thumbPath || undefined,
+    };
+  });
 }
 
 export default function App() {
@@ -83,9 +130,12 @@ export default function App() {
     ...DEFAULT_SETTINGS,
     ...loadStored<Partial<AppSettings>>(STORAGE_KEYS.settings, {}),
   }));
-  const [whatsappStatuses, setWhatsappStatuses] = useState<WhatsAppStatusItem[]>(() =>
-    loadStored(STORAGE_KEYS.whatsapp, INITIAL_WHATSAPP_STATUSES)
-  );
+  const [whatsappStatuses, setWhatsappStatuses] = useState<WhatsAppStatusItem[]>([]);
+  const [statusesHasFolder, setStatusesHasFolder] = useState(false);
+
+  // Engine status (real yt-dlp version from the native plugin)
+  const [engineVersion, setEngineVersion] = useState('');
+  const [engineUpdating, setEngineUpdating] = useState(false);
 
   // Active download queue & AbortControllers
   const [activeDownloads, setActiveDownloads] = useState<ActiveDownloadItem[]>([]);
@@ -102,12 +152,12 @@ export default function App() {
   // Modals & Toasts
   const [renameTarget, setRenameTarget] = useState<DownloadedMediaItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DownloadedMediaItem | null>(null);
-  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   // Media Player states (persists across screen navigation)
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [currentTrack, setCurrentTrack] = useState<DownloadedMediaItem | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -152,13 +202,122 @@ export default function App() {
     }
   }, [settings]);
 
+  // Real network status (Capacitor Network plugin) — drives wifiOnly.
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.whatsapp, JSON.stringify(whatsappStatuses));
-    } catch {
-      // ignore
+    let cancelled = false;
+    Network.getStatus()
+      .then((s) => {
+        if (!cancelled) setIsWifiConnected(s.connectionType === 'wifi');
+      })
+      .catch(() => {});
+    let handle: { remove: () => Promise<void> } | null = null;
+    Network.addListener('networkStatusChange', (s) => {
+      setIsWifiConnected(s.connectionType === 'wifi');
+    })
+      .then((h) => {
+        handle = h;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      void handle?.remove().catch(() => {});
+    };
+  }, []);
+
+  // Engine version + library scan from real files on disk (Android only).
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    Downloader.engineVersion()
+      .then((v) => setEngineVersion(v.version || ''))
+      .catch(() => {});
+    let cancelled = false;
+    Downloader.scanDownloads()
+      .then(({ files }) => {
+        if (cancelled) return;
+        setDownloads((prev) => mergeScannedFiles(prev, files, DEFAULT_SETTINGS.downloadFolder));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // WhatsApp statuses: read the REAL .Statuses folder via the native SAF
+  // plugin. Thumbnails are cached per file so the grid shows real previews.
+  const loadStatuses = useCallback(async (folder: 'standard' | 'business') => {
+    if (!isNativeAndroid()) {
+      setStatusesHasFolder(false);
+      setWhatsappStatuses([]);
+      return;
     }
-  }, [whatsappStatuses]);
+    try {
+      const { uri } = await Downloader.getStatusesFolder({ folder });
+      setStatusesHasFolder(Boolean(uri));
+      if (!uri) {
+        setWhatsappStatuses([]);
+        return;
+      }
+      const { statuses } = await Downloader.listStatuses({ folder });
+      const mapped: WhatsAppStatusItem[] = [];
+      for (const s of statuses) {
+        let thumb = '';
+        try {
+          const cached = await Downloader.cacheStatusFile({ uri: s.uri });
+          thumb = cached.path;
+        } catch {
+          // No preview for this file; the grid falls back to an icon.
+        }
+        mapped.push({
+          id: `wa-${s.uri}`,
+          title: s.name,
+          senderName: folder === 'business' ? 'واتس آب للأعمال' : 'واتس آب',
+          type: s.type,
+          thumbnail: thumb,
+          sizeMb: Number((s.size / 1048576).toFixed(1)),
+          durationLabel: s.type === 'video' ? '' : 'صورة',
+          durationSeconds: 0,
+          timeAgo: formatTimeAgo(s.lastModified),
+          folder,
+          saved: false,
+          uri: s.uri,
+        });
+      }
+      setWhatsappStatuses(mapped);
+    } catch {
+      setWhatsappStatuses([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadStatuses(settings.whatsappFolder);
+  }, [settings.whatsappFolder, loadStatuses]);
+
+  const handleChooseStatusesFolder = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    try {
+      await Downloader.pickStatusesFolder({ folder: settings.whatsappFolder });
+      setStatusesHasFolder(true);
+      await loadStatuses(settings.whatsappFolder);
+      showToast(STRINGS.whatsapp.folderChosen);
+    } catch {
+      // User cancelled the picker; nothing to do.
+    }
+  }, [settings.whatsappFolder, loadStatuses, showToast]);
+
+  const handleUpdateEngine = useCallback(async () => {
+    if (engineUpdating || !isNativeAndroid()) return;
+    setEngineUpdating(true);
+    try {
+      await Downloader.updateEngine({});
+      const v = await Downloader.engineVersion();
+      setEngineVersion(v.version || '');
+      showToast(STRINGS.settings.engineUpdated);
+    } catch {
+      showToast(STRINGS.settings.engineUpdateFailed);
+    } finally {
+      setEngineUpdating(false);
+    }
+  }, [engineUpdating, showToast]);
 
   // Apply Light / Dark / System theme to <html>
   useEffect(() => {
@@ -490,44 +649,73 @@ export default function App() {
   };
 
   // Media Library & Player Controls
+  const getActiveMedia = useCallback(() => {
+    if (currentTrack?.mediaType === 'video') return videoRef.current;
+    return audioRef.current;
+  }, [currentTrack?.mediaType]);
+
   const startPlayback = useCallback(
     (item: DownloadedMediaItem, navigateToPlayer = false) => {
-      const audio = audioRef.current;
-      if (!audio) return;
+      const src = toDisplaySrc(item.filePath);
+      if (!src) {
+        showToast(STRINGS.toasts.fileMissing);
+        return;
+      }
 
       if (currentTrack?.id === item.id) {
-        if (isPlaying) {
-          audio.pause();
-          setIsPlaying(false);
-        } else {
-          audio.play().catch(() => {});
-          setIsPlaying(true);
+        const media = getActiveMedia();
+        if (!media && item.mediaType === 'video') {
+          setScreen('player');
+          return;
+        }
+        if (media) {
+          if (isPlaying) {
+            media.pause();
+            setIsPlaying(false);
+          } else {
+            media.play().catch(() => {});
+            setIsPlaying(true);
+          }
         }
         if (navigateToPlayer) setScreen('player');
         return;
       }
 
-      const playableSrc = getPlayableAudioUrl(
-        item.id,
-        item.durationSeconds,
-        item.accentSeed || 2
-      );
-      audio.src = playableSrc;
-      audio.playbackRate = playbackRate;
-      audio.muted = isMuted;
+      // Switching tracks: stop the other element first.
+      audioRef.current?.pause();
+      videoRef.current?.pause();
       setCurrentTrack(item);
       setCurrentTime(0);
-      setDuration(item.durationSeconds || 25);
+      setDuration(item.durationSeconds || 0);
+      setIsPlaying(true);
+
+      if (item.mediaType === 'video') {
+        // The player screen's real <video> element plays itself via the
+        // isPlaying effect once it mounts with this track.
+        setScreen('player');
+        return;
+      }
+
+      const audio = audioRef.current;
+      if (!audio) return;
+      audio.src = src;
+      audio.playbackRate = playbackRate;
+      audio.muted = isMuted;
       audio
         .play()
         .then(() => setIsPlaying(true))
         .catch(() => setIsPlaying(false));
-
-      if (navigateToPlayer) {
-        setScreen('player');
-      }
+      if (navigateToPlayer) setScreen('player');
     },
-    [currentTrack?.id, isPlaying, playbackRate, isMuted]
+    [
+      currentTrack?.id,
+      currentTrack?.mediaType,
+      isPlaying,
+      playbackRate,
+      isMuted,
+      getActiveMedia,
+      showToast,
+    ],
   );
 
   const playableList = downloads.filter((d) => d.mediaType !== 'image');
@@ -554,9 +742,10 @@ export default function App() {
   }, [playableList, currentTrack, startPlayback]);
 
   const handleTrackEnded = () => {
-    if (repeatMode === 'one' && audioRef.current) {
-      audioRef.current.currentTime = 0;
-      audioRef.current.play().catch(() => {});
+    const media = getActiveMedia();
+    if (repeatMode === 'one' && media) {
+      media.currentTime = 0;
+      media.play().catch(() => {});
       return;
     }
     if (repeatMode === 'all' || shuffle) {
@@ -595,41 +784,99 @@ export default function App() {
     showToast(STRINGS.toasts.shared);
   };
 
-  const handleConvertToMp3 = (videoItem: DownloadedMediaItem) => {
-    const mp3Size = Number(Math.max(2.4, videoItem.sizeMb * 0.18).toFixed(1));
-    const converted: DownloadedMediaItem = {
-      ...videoItem,
-      id: `mp3-${Date.now()}`,
-      title: `${videoItem.title} (صوت MP3)`,
-      mediaType: 'audio',
-      extension: 'mp3',
-      qualityLabel: '192 kbps',
-      formatSummary: 'صوت MP3 (192 kbps)',
-      sizeMb: mp3Size,
-      createdAt: Date.now(),
-      coverArtEmbedded: settings.embedCoverArt,
-    };
-    setDownloads((prev) => [converted, ...prev]);
-    showToast(STRINGS.toasts.convertedMp3);
-  };
-
-  const handleRenameSave = (newName: string) => {
-    if (!renameTarget) return;
-    setDownloads((prev) =>
-      prev.map((d) => (d.id === renameTarget.id ? { ...d, title: newName } : d))
-    );
-    if (currentTrack?.id === renameTarget.id) {
-      setCurrentTrack((prev) => (prev ? { ...prev, title: newName } : null));
+  const handleConvertToMp3 = async (videoItem: DownloadedMediaItem) => {
+    if (!videoItem.filePath) {
+      showToast(STRINGS.toasts.fileMissing);
+      return;
     }
-    setRenameTarget(null);
-    showToast(STRINGS.toasts.renamed);
+    if (!isNativeAndroid()) {
+      showToast(STRINGS.toasts.fileMissing);
+      return;
+    }
+    showToast(STRINGS.downloads.statusConverting);
+    try {
+      const res = await Downloader.convertToMp3({ path: videoItem.filePath });
+      const converted: DownloadedMediaItem = {
+        ...videoItem,
+        id: `mp3-${Date.now()}`,
+        title: `${videoItem.title} (MP3)`,
+        mediaType: 'audio',
+        extension: 'mp3',
+        qualityLabel: 'MP3',
+        formatSummary: 'صوت MP3',
+        sizeMb: Number((res.size / 1048576).toFixed(1)),
+        filePath: res.path,
+        thumbPath: videoItem.thumbPath,
+        createdAt: Date.now(),
+        coverArtEmbedded: settings.embedCoverArt,
+      };
+      setDownloads((prev) => [converted, ...prev]);
+      showToast(STRINGS.toasts.convertedMp3);
+    } catch {
+      showToast(STRINGS.toasts.convertFailed);
+    }
   };
 
-  const handleDeleteConfirm = () => {
+  const handleRenameSave = async (newName: string) => {
+    if (!renameTarget) return;
+    const target = renameTarget;
+    const cleanName = newName.trim();
+    if (!cleanName) {
+      setRenameTarget(null);
+      return;
+    }
+    if (!target.filePath || !isNativeAndroid()) {
+      // No real file (legacy entry): rename the display title only.
+      setDownloads((prev) =>
+        prev.map((d) => (d.id === target.id ? { ...d, title: cleanName } : d)),
+      );
+      if (currentTrack?.id === target.id) {
+        setCurrentTrack((prev) => (prev ? { ...prev, title: cleanName } : null));
+      }
+      setRenameTarget(null);
+      showToast(STRINGS.toasts.renamed);
+      return;
+    }
+    const ext = target.filePath.split('.').pop() || target.extension;
+    try {
+      const res = await Downloader.renameFile({
+        path: target.filePath,
+        newName: `${cleanName}.${ext}`,
+      });
+      setDownloads((prev) =>
+        prev.map((d) =>
+          d.id === target.id
+            ? { ...d, title: cleanName, filePath: res.path, thumbPath: res.thumbPath || d.thumbPath }
+            : d,
+        ),
+      );
+      if (currentTrack?.id === target.id) {
+        setCurrentTrack((prev) =>
+          prev ? { ...prev, title: cleanName, filePath: res.path } : null,
+        );
+      }
+      setRenameTarget(null);
+      showToast(STRINGS.toasts.renamed);
+    } catch {
+      setRenameTarget(null);
+      showToast(STRINGS.toasts.renameFailed);
+    }
+  };
+
+  const handleDeleteConfirm = async () => {
     if (!deleteTarget) return;
-    setDownloads((prev) => prev.filter((d) => d.id !== deleteTarget.id));
-    if (currentTrack?.id === deleteTarget.id) {
+    const target = deleteTarget;
+    if (target.filePath && isNativeAndroid()) {
+      try {
+        await Downloader.deleteFile({ path: target.filePath });
+      } catch {
+        // The file may already be gone; still drop it from the library.
+      }
+    }
+    setDownloads((prev) => prev.filter((d) => d.id !== target.id));
+    if (currentTrack?.id === target.id) {
       audioRef.current?.pause();
+      videoRef.current?.pause();
       setCurrentTrack(null);
       setIsPlaying(false);
     }
@@ -637,71 +884,51 @@ export default function App() {
     showToast(STRINGS.toasts.deleted);
   };
 
-  const handleSaveWhatsAppStatus = (status: WhatsAppStatusItem) => {
+  const handleSaveWhatsAppStatus = async (status: WhatsAppStatusItem) => {
     if (status.saved) return;
-    setWhatsappStatuses((prev) =>
-      prev.map((s) => (s.id === status.id ? { ...s, saved: true } : s))
-    );
-
-    const savedItem: DownloadedMediaItem = {
-      id: `wa-saved-${Date.now()}`,
-      title: status.title,
-      author: status.senderName,
-      album: 'حالات واتس آب',
-      platform: 'واتس آب',
-      sourceUrl: 'whatsapp://statuses',
-      mediaType: status.type,
-      extension: status.type === 'video' ? 'mp4' : 'jpg',
-      qualityLabel: 'الجودة الأصلية',
-      formatSummary:
-        status.type === 'video' ? 'فيديو MP4 (الأصلية)' : 'صورة JPG (الأصلية)',
-      sizeMb: status.sizeMb,
-      durationSeconds: status.durationSeconds || 20,
-      durationLabel: status.durationLabel || 'صورة',
-      thumbnail: status.thumbnail,
-      createdAt: Date.now(),
-      isFavourite: false,
-      folderPath: settings.downloadFolder,
-      coverArtEmbedded: false,
-      accentSeed: 3,
-    };
-    setDownloads((prev) => [savedItem, ...prev]);
-    showToast(STRINGS.toasts.statusSaved);
+    if (!status.uri || !isNativeAndroid()) return;
+    try {
+      const ext = status.type === 'video' ? 'mp4' : 'jpg';
+      const res = await Downloader.saveStatus({ uri: status.uri, name: status.title || `status_${Date.now()}.${ext}` });
+      setWhatsappStatuses((prev) =>
+        prev.map((s) => (s.id === status.id ? { ...s, saved: true } : s)),
+      );
+      const savedItem: DownloadedMediaItem = {
+        id: `wa-saved-${Date.now()}`,
+        title: status.title,
+        author: status.senderName,
+        album: 'حالات واتس آب',
+        platform: 'واتس آب',
+        sourceUrl: 'whatsapp://statuses',
+        mediaType: status.type,
+        extension: ext,
+        qualityLabel: 'الجودة الأصلية',
+        formatSummary:
+          status.type === 'video' ? 'فيديو MP4 (الأصلية)' : 'صورة JPG (الأصلية)',
+        sizeMb: Number((res.size / 1048576).toFixed(1)),
+        durationSeconds: status.durationSeconds || 0,
+        durationLabel: status.durationLabel || 'صورة',
+        thumbnail: status.thumbnail,
+        createdAt: Date.now(),
+        isFavourite: false,
+        folderPath: settings.downloadFolder,
+        coverArtEmbedded: false,
+        accentSeed: 3,
+        filePath: res.path,
+      };
+      setDownloads((prev) => [savedItem, ...prev]);
+      showToast(STRINGS.toasts.statusSaved);
+    } catch {
+      showToast(STRINGS.toasts.fileMissing);
+    }
   };
 
   const handleRetryHistory = (entry: DownloadHistoryEntry) => {
-    const format: MediaFormatOption = entry.format || {
-      id: 'mp4-720',
-      mediaType: entry.formatSummary.includes('MP3') ? 'audio' : 'video',
-      label: entry.formatSummary,
-      shortFormat: entry.formatSummary,
-      extension: entry.formatSummary.includes('MP3') ? 'mp3' : 'mp4',
-      quality: '720p',
-      estimatedSizeMb: entry.sizeMb || 12,
-    };
-
-    const blockedByWifi = settings.wifiOnly && !isWifiConnected;
-    const task: ActiveDownloadItem = {
-      id: `retry-${Date.now()}`,
-      title: entry.title,
-      author: entry.author || entry.platform,
-      platform: entry.platform,
-      sourceUrl: entry.sourceUrl,
-      thumbnail: entry.thumbnail,
-      durationSeconds: entry.durationSeconds || 120,
-      durationLabel: entry.durationLabel || '2:00',
-      format,
-      progress: 0,
-      speedMbps: 0,
-      downloadedMb: 0,
-      totalMb: format.estimatedSizeMb,
-      status: blockedByWifi ? 'waiting_wifi' : 'queued',
-      threads: 4,
-      createdAt: Date.now(),
-    };
-    setActiveDownloads((prev) => [task, ...prev]);
+    // Re-analyse the original URL so the user picks a real, current format.
+    setScreen('home');
+    setUrlInput(entry.sourceUrl);
     showToast(STRINGS.toasts.retrying);
-    setScreen('active_downloads');
+    void handleAnalyze(entry.sourceUrl);
   };
 
   const handleExportBackup = () => {
@@ -830,7 +1057,6 @@ export default function App() {
             concurrentLimit={settings.concurrentDownloads}
             wifiOnly={settings.wifiOnly}
             isWifiConnected={isWifiConnected}
-            onToggleWifiSimulation={() => setIsWifiConnected((v) => !v)}
             onPauseItem={pauseActiveItem}
             onResumeItem={resumeActiveItem}
             onCancelItem={cancelActiveItem}
@@ -909,15 +1135,24 @@ export default function App() {
             folderPath={settings.downloadFolder}
             onPlay={(item) => startPlayback(item, true)}
             onDeleteMultiple={(ids) => {
-              setDownloads((prev) => prev.filter((d) => !ids.includes(d.id)));
-              showToast(STRINGS.toasts.deleted);
+              const targets = downloads.filter((d) => ids.includes(d.id));
+              void Promise.all(
+                targets.map((t) =>
+                  t.filePath && isNativeAndroid()
+                    ? Downloader.deleteFile({ path: t.filePath }).catch(() => undefined)
+                    : Promise.resolve(),
+                ),
+              ).then(() => {
+                setDownloads((prev) => prev.filter((d) => !ids.includes(d.id)));
+                showToast(STRINGS.toasts.deleted);
+              });
             }}
             onShareMultiple={(items) => {
               handleShare({
                 title: `${items.length} ملفات من FETCH`,
               });
             }}
-            onOpenFolderSettings={() => setFolderPickerOpen(true)}
+            onOpenFolderSettings={() => showToast(settings.downloadFolder)}
           />
         )}
 
@@ -927,9 +1162,24 @@ export default function App() {
             onUpdateSettings={(patch) =>
               setSettings((prev) => ({ ...prev, ...patch }))
             }
-            onOpenFolderPicker={() => setFolderPickerOpen(true)}
             onExportBackup={handleExportBackup}
-            onClearCache={() => showToast(STRINGS.toasts.cacheCleared)}
+            onClearCache={async () => {
+              if (!isNativeAndroid()) {
+                showToast(STRINGS.toasts.cacheCleared);
+                return;
+              }
+              try {
+                const res = await Downloader.clearTempFiles();
+                showToast(
+                  `${STRINGS.toasts.cacheCleared}${res.deleted > 0 ? ` (${res.deleted})` : ''}`,
+                );
+              } catch {
+                showToast(STRINGS.toasts.cacheCleared);
+              }
+            }}
+            engineVersion={engineVersion}
+            engineUpdating={engineUpdating}
+            onUpdateEngine={() => void handleUpdateEngine()}
           />
         )}
 
@@ -939,10 +1189,12 @@ export default function App() {
           <WhatsAppStatusesScreen
             statuses={whatsappStatuses}
             activeFolder={settings.whatsappFolder}
+            hasFolder={statusesHasFolder}
+            onChooseFolder={() => void handleChooseStatusesFolder()}
             onChangeFolder={(folder) =>
               setSettings((prev) => ({ ...prev, whatsappFolder: folder }))
             }
-            onSaveStatus={handleSaveWhatsAppStatus}
+            onSaveStatus={(status) => void handleSaveWhatsAppStatus(status)}
             onShareStatus={(st) => handleShare({ title: st.title })}
           />
         )}
@@ -957,19 +1209,32 @@ export default function App() {
             repeatMode={repeatMode}
             shuffle={shuffle}
             isMuted={isMuted}
+            videoSrc={
+              currentTrack?.mediaType === 'video'
+                ? toDisplaySrc(currentTrack.filePath)
+                : ''
+            }
+            onVideoRef={(el) => {
+              videoRef.current = el;
+            }}
+            onVideoTimeUpdate={(t) => setCurrentTime(t)}
+            onVideoLoaded={(d) => setDuration(d)}
+            onVideoEnded={handleTrackEnded}
             onTogglePlay={() => {
-              if (!audioRef.current || !currentTrack) return;
+              const media = getActiveMedia();
+              if (!media || !currentTrack) return;
               if (isPlaying) {
-                audioRef.current.pause();
+                media.pause();
                 setIsPlaying(false);
               } else {
-                audioRef.current.play().catch(() => {});
+                media.play().catch(() => {});
                 setIsPlaying(true);
               }
             }}
             onSeek={(t) => {
-              if (audioRef.current) {
-                audioRef.current.currentTime = t;
+              const media = getActiveMedia();
+              if (media) {
+                media.currentTime = t;
                 setCurrentTime(t);
               }
             }}
@@ -998,6 +1263,10 @@ export default function App() {
           isPlaying={isPlaying}
           progressPercent={progressPercent}
           onTogglePlay={() => {
+            if (currentTrack?.mediaType === 'video') {
+              setScreen('player');
+              return;
+            }
             if (!audioRef.current) return;
             if (isPlaying) {
               audioRef.current.pause();
@@ -1011,6 +1280,7 @@ export default function App() {
           onExpand={() => setScreen('player')}
           onClose={() => {
             audioRef.current?.pause();
+            videoRef.current?.pause();
             setIsPlaying(false);
             setCurrentTrack(null);
           }}
@@ -1040,20 +1310,7 @@ export default function App() {
         body={STRINGS.modals.deleteSingleBody}
         confirmLabel={STRINGS.modals.deleteConfirm}
         onClose={() => setDeleteTarget(null)}
-        onConfirm={handleDeleteConfirm}
-      />
-
-      {/* Download Folder Picker Modal */}
-      <FolderPickerModal
-        key={folderPickerOpen ? settings.downloadFolder : 'folder-closed'}
-        isOpen={folderPickerOpen}
-        currentPath={settings.downloadFolder}
-        onClose={() => setFolderPickerOpen(false)}
-        onSave={(newPath) => {
-          setSettings((prev) => ({ ...prev, downloadFolder: newPath }));
-          setFolderPickerOpen(false);
-          showToast(`${STRINGS.toasts.folderUpdated} ${newPath}`);
-        }}
+        onConfirm={() => void handleDeleteConfirm()}
       />
 
       {/* Non-blocking Toast Banner */}

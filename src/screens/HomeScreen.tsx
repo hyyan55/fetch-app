@@ -14,7 +14,7 @@ import { DownloadCard } from '@/src/components/DownloadCard';
 import { EmptyState } from '@/src/components/ActionModals';
 import { DownloadedMediaItem } from '@/src/types/media';
 import { STRINGS } from '@/src/i18n/strings';
-import { formatMb } from '@/src/utils/audioSynth';
+import { formatMb } from '@/src/utils/format';
 
 interface HomeScreenProps {
   urlInput: string;
@@ -34,29 +34,6 @@ interface HomeScreenProps {
   onDelete: (item: DownloadedMediaItem) => void;
   onViewAll: () => void;
 }
-
-const SAMPLE_LINKS = [
-  {
-    label: STRINGS.home.sampleSingleVideo,
-    url: 'https://www.youtube.com/watch?v=tech2026',
-  },
-  {
-    label: STRINGS.home.samplePlaylist,
-    url: 'https://www.youtube.com/playlist?list=PLsudan2026',
-  },
-  {
-    label: STRINGS.home.sampleTikTok,
-    url: 'https://www.tiktok.com/@khartoum/video/981234',
-  },
-  {
-    label: STRINGS.home.sampleInstagramStory,
-    url: 'https://www.instagram.com/stories/traveler/8812',
-  },
-  {
-    label: STRINGS.home.sampleAudio,
-    url: 'https://www.facebook.com/watch/audio/podcast99',
-  },
-];
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   urlInput,
@@ -180,28 +157,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </button>
             </div>
           </form>
-
-          {/* Quick-Try Sample Links for instant preview testing */}
-          <div className="mt-4 pt-3.5 border-t border-[#146C94]/10 dark:border-[#7FD1E8]/10">
-            <p className="text-[11px] font-semibold text-[#0B2239]/60 dark:text-[#F2F7F9]/60 mb-2">
-              {STRINGS.home.quickSamplesTitle}
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {SAMPLE_LINKS.map((sample) => (
-                <button
-                  key={sample.url}
-                  type="button"
-                  onClick={() => {
-                    onUrlChange(sample.url);
-                    onAnalyzeClick(sample.url);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#F2F7F9] dark:bg-[#071524] hover:bg-[#19A7CE]/15 text-[11px] font-semibold text-[#146C94] dark:text-[#7FD1E8] transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  {sample.label}
-                </button>
-              ))}
-            </div>
-          </div>
         </section>
       </div>
 

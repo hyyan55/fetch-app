@@ -9,8 +9,8 @@ import {
  * Extractor Interface
  * -------------------
  * Abstraction between FETCH's UI/Download Engine and the underlying media extraction backend.
- * - Web Preview uses `DemoExtractor`
- * - Android Capacitor Native Shell swaps to `NativeExtractor` (yt-dlp + FFmpegKit)
+ * The only implementation is `NativeExtractor`: the native yt-dlp engine
+ * running on the Android device. There is no demo/fake extractor.
  */
 export interface Extractor {
   /**

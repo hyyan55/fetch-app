@@ -12,7 +12,7 @@ import {
 import { AnalysisResult, MediaFormatOption } from '@/src/types/media';
 import { MediaThumbnail } from './MediaThumbnail';
 import { STRINGS } from '@/src/i18n/strings';
-import { formatMb } from '@/src/utils/audioSynth';
+import { formatMb } from '@/src/utils/format';
 
 interface AnalysisSheetProps {
   result: AnalysisResult | null;

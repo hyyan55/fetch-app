@@ -12,7 +12,7 @@ import { DownloadCard } from '@/src/components/DownloadCard';
 import { MediaThumbnail } from '@/src/components/MediaThumbnail';
 import { EmptyState } from '@/src/components/ActionModals';
 import { STRINGS } from '@/src/i18n/strings';
-import { formatMb } from '@/src/utils/audioSynth';
+import { formatMb } from '@/src/utils/format';
 
 interface SharedCardHandlers {
   currentPlayingId?: string;

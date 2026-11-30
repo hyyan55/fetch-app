@@ -1,43 +1,298 @@
 import { Extractor } from './extractor';
 import {
+  AnalysedMediaItem,
   AnalysisResult,
   DownloadedMediaItem,
   DownloadProgressEvent,
   DownloadRequest,
+  MediaFormatOption,
+  PlatformName,
 } from '@/src/types/media';
+import {
+  Downloader,
+  isNativeAndroid,
+  pluginErrorMessage,
+  type NativeVideoFormat,
+  type NativeVideoInfo,
+} from '@/src/native/downloader';
+import { formatDuration } from '@/src/utils/format';
+
+const MB = 1024 * 1024;
+
+function mapExtractor(extractor: string, url: string): PlatformName {
+  const e = (extractor || '').toLowerCase();
+  const u = url.toLowerCase();
+  if (e.includes('youtube') || u.includes('youtube.com') || u.includes('youtu.be')) return 'YouTube';
+  if (e.includes('tiktok') || u.includes('tiktok.com')) return 'TikTok';
+  if (e.includes('instagram') || u.includes('instagram.com') || u.includes('instagr.am')) return 'Instagram';
+  if (e.includes('facebook') || u.includes('facebook.com') || u.includes('fb.watch')) return 'Facebook';
+  if (e.includes('smule') || u.includes('smule.com')) return 'Smule';
+  if (e.includes('twitter') || u.includes('x.com') || u.includes('twitter.com')) return 'X';
+  if (e.includes('pinterest') || u.includes('pinterest.com') || u.includes('pin.it')) return 'Pinterest';
+  if (e.includes('reddit') || u.includes('reddit.com') || u.includes('redd.it')) return 'Reddit';
+  if (e.includes('snapchat') || u.includes('snapchat.com')) return 'Snapchat';
+  return 'رابط مباشر';
+}
+
+function bytesToMb(bytes: number): number {
+  if (!bytes || bytes <= 0) return 0;
+  return Number((bytes / MB).toFixed(1));
+}
 
 /**
- * NativeExtractor (Capacitor Android Bridge Stub)
- * -------------------------------------------------
- * Drop-in replacement for DemoExtractor when wrapping FETCH inside Capacitor for Android.
- *
- * TODO (Android Native Integration):
- * 1. Register a Capacitor plugin named `FetchNativeExtractor` in Android Kotlin/Java
- *    wrapping `youtubedl-android` (yt-dlp + ffmpeg + aria2c multi-threaded downloader).
- * 2. Implement `analyseUrl({ url })` in Kotlin using `YoutubeDL.getInstance().getInfo(url)`
- *    and map video/audio streams + playlist entries into `AnalysisResult`.
- * 3. Implement `startDownload({ url, formatId, outputDir, threads, embedCoverArt })`
- *    forwarding native progress callbacks via Capacitor `PluginCall` / event listeners.
- * 4. Expose `WhatsAppStatusesPlugin` to read scoped SAF / `.Statuses` directory on Android 11+.
+ * Builds the quality picker from the REAL formats yt-dlp reported.
+ * Video-only DASH formats are paired with bestaudio (merged by FFmpeg);
+ * combined formats are used as-is; audio-only formats become MP3 options.
  */
+function buildFormats(formats: NativeVideoFormat[]): MediaFormatOption[] {
+  const out: MediaFormatOption[] = [];
+
+  const videoOnly = formats.filter(
+    (f) => f.height > 0 && f.vcodec && f.vcodec !== 'none' && (!f.acodec || f.acodec === 'none'),
+  );
+  const combined = formats.filter(
+    (f) => f.height > 0 && f.vcodec && f.vcodec !== 'none' && f.acodec && f.acodec !== 'none',
+  );
+  const audioOnly = formats.filter(
+    (f) => (!f.vcodec || f.vcodec === 'none') && f.acodec && f.acodec !== 'none',
+  );
+
+  const bestAudioBytes = audioOnly.reduce((max, f) => Math.max(max, f.filesize || 0), 0);
+
+  // One entry per distinct height, best (largest) stream wins.
+  const byHeight = new Map<number, NativeVideoFormat>();
+  for (const f of [...videoOnly, ...combined]) {
+    const prev = byHeight.get(f.height);
+    if (!prev || (f.filesize || 0) > (prev.filesize || 0)) byHeight.set(f.height, f);
+  }
+  const heights = [...byHeight.keys()].sort((a, b) => b - a).slice(0, 5);
+  for (const h of heights) {
+    const f = byHeight.get(h)!;
+    const hasAudio = f.acodec && f.acodec !== 'none';
+    const size = bytesToMb((f.filesize || 0) + (hasAudio ? 0 : bestAudioBytes));
+    out.push({
+      id: hasAudio ? f.formatId : `${f.formatId}+bestaudio`,
+      mediaType: 'video',
+      label: `${h}p • MP4`,
+      shortFormat: `MP4 (${h}p)`,
+      extension: 'mp4',
+      quality: `${h}p`,
+      estimatedSizeMb: size,
+    });
+  }
+
+  // Audio options: one per distinct bitrate, best stream wins.
+  const byAbr = new Map<number, NativeVideoFormat>();
+  for (const f of audioOnly) {
+    const abr = f.formatNote?.match(/(\d+)\s*k/)?.[1]
+      ? Number(f.formatNote.match(/(\d+)\s*k/)![1])
+      : 0;
+    const key = abr || 0;
+    const prev = byAbr.get(key);
+    if (!prev || (f.filesize || 0) > (prev.filesize || 0)) byAbr.set(key, f);
+  }
+  const abrs = [...byAbr.keys()].sort((a, b) => b - a).slice(0, 3);
+  for (const abr of abrs) {
+    const f = byAbr.get(abr)!;
+    const label = abr > 0 ? `${abr} kbps` : 'أفضل جودة';
+    out.push({
+      id: f.formatId,
+      mediaType: 'audio',
+      label: `MP3 • ${label}`,
+      shortFormat: `MP3 (${label})`,
+      extension: 'mp3',
+      quality: label,
+      estimatedSizeMb: bytesToMb(f.filesize || 0),
+    });
+  }
+  if (audioOnly.length > 0 && out.every((o) => o.mediaType === 'video')) {
+    // Audio streams exist but had no parseable bitrate: offer a generic MP3.
+    out.push({
+      id: 'bestaudio',
+      mediaType: 'audio',
+      label: 'MP3 • أفضل جودة',
+      shortFormat: 'MP3 (أفضل جودة)',
+      extension: 'mp3',
+      quality: 'أفضل جودة',
+      estimatedSizeMb: 0,
+    });
+  }
+
+  return out;
+}
+
+/** Generic "best" options used for playlist items (sizes unknown until download). */
+function playlistFormats(): MediaFormatOption[] {
+  return [
+    {
+      id: 'bestvideo+bestaudio',
+      mediaType: 'video',
+      label: 'فيديو • أفضل جودة متاحة',
+      shortFormat: 'MP4 (أفضل جودة)',
+      extension: 'mp4',
+      quality: 'أفضل جودة',
+      estimatedSizeMb: 0,
+    },
+    {
+      id: 'bestaudio',
+      mediaType: 'audio',
+      label: 'MP3 • أفضل جودة',
+      shortFormat: 'MP3 (أفضل جودة)',
+      extension: 'mp3',
+      quality: 'أفضل جودة',
+      estimatedSizeMb: 0,
+    },
+  ];
+}
+
 export class NativeExtractor implements Extractor {
-  async analyse(_url: string): Promise<AnalysisResult> {
-    // TODO: Replace with Capacitor plugin call:
-    // return await FetchNativeExtractor.analyseUrl({ url });
-    throw new Error(
-      'المحرك الأصلي (NativeExtractor) غير مرتبط بعد — يتطلب تشغيل التطبيق داخل حاوية Capacitor على أندرويد.'
-    );
+  async analyse(rawUrl: string): Promise<AnalysisResult> {
+    const url = rawUrl.trim();
+    if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+      throw new Error('يرجى إدخال رابط صحيح يبدأ بـ http أو https.');
+    }
+    if (!isNativeAndroid()) {
+      throw new Error('التنزيل الحقيقي يعمل داخل تطبيق FETCH على أندرويد فقط.');
+    }
+    let info: NativeVideoInfo;
+    try {
+      info = await Downloader.extractInfo({ url });
+    } catch (err) {
+      throw new Error(pluginErrorMessage(err, 'تعذر تحليل هذا الرابط حالياً. تأكد من الاتصال وحاول مجدداً.'));
+    }
+
+    const platform = mapExtractor(info.extractor || '', url);
+
+    if (info.isPlaylist) {
+      const items: AnalysedMediaItem[] = (info.items || []).map((entry) => ({
+        id: `pl-item-${entry.id || entry.webpageUrl}`,
+        videoId: entry.id,
+        title: entry.title || 'مقطع بدون عنوان',
+        author: entry.uploader || '',
+        platform,
+        sourceUrl: entry.webpageUrl || url,
+        durationSeconds: entry.duration || 0,
+        durationLabel: formatDuration(entry.duration || 0),
+        thumbnail: entry.thumbnail || '',
+        isPlaylistItem: true,
+        formats: playlistFormats(),
+      }));
+      if (items.length === 0) {
+        throw new Error('القائمة فارغة أو تعذّر قراءة مقاطعها.');
+      }
+      return {
+        isPlaylist: true,
+        playlistTitle: info.playlistTitle || 'قائمة تشغيل',
+        platform,
+        items,
+      };
+    }
+
+    const formats = buildFormats(info.formats || []);
+    if (formats.length === 0) {
+      throw new Error('تعذّر استخراج أي صيغة قابلة للتنزيل من هذا الرابط.');
+    }
+    const item: AnalysedMediaItem = {
+      id: `media-${info.id || Date.now()}`,
+      videoId: info.id,
+      title: info.title || 'مقطع بدون عنوان',
+      author: info.uploader || '',
+      platform,
+      sourceUrl: info.webpageUrl || url,
+      durationSeconds: info.duration || 0,
+      durationLabel: formatDuration(info.duration || 0),
+      thumbnail: info.thumbnail || '',
+      formats,
+    };
+    return { isPlaylist: false, platform, items: [item] };
   }
 
   async download(
-    _request: DownloadRequest,
-    _onProgress: (event: DownloadProgressEvent) => void,
-    _signal?: AbortSignal
+    request: DownloadRequest,
+    onProgress: (event: DownloadProgressEvent) => void,
+    signal?: AbortSignal,
   ): Promise<Omit<DownloadedMediaItem, 'folderPath' | 'coverArtEmbedded'>> {
-    // TODO: Replace with Capacitor native multi-threaded download + FFmpegKit cover-art & Arabic ID3 tagger:
-    // return await FetchNativeExtractor.download({ ...request });
-    throw new Error(
-      'التنزيل الأصلي (NativeExtractor) يتطلب بيئة Capacitor على نظام أندرويد.'
-    );
+    if (!isNativeAndroid()) {
+      throw new Error('التنزيل الحقيقي يعمل داخل تطبيق FETCH على أندرويد فقط.');
+    }
+    const taskId = request.id;
+    const audioOnly = request.format.mediaType === 'audio';
+    const totalMb = request.format.estimatedSizeMb || 0;
+
+    let lastTime = Date.now();
+    let lastDownloadedMb = 0;
+    let handle: { remove: () => Promise<void> } | null = null;
+    try {
+      handle = await Downloader.addListener('downloadProgress', (payload) => {
+        if (payload.taskId !== taskId) return;
+        const now = Date.now();
+        const elapsedSec = Math.max(0.1, (now - lastTime) / 1000);
+        const downloadedMb = totalMb > 0 ? (payload.progress / 100) * totalMb : 0;
+        const speedMbps =
+          totalMb > 0 ? Math.max(0, (downloadedMb - lastDownloadedMb) / elapsedSec) : 0;
+        lastTime = now;
+        lastDownloadedMb = downloadedMb;
+        onProgress({
+          progress: Math.round(payload.progress),
+          speedMbps: Number(speedMbps.toFixed(1)),
+          downloadedMb: Number(downloadedMb.toFixed(1)),
+          totalMb,
+        });
+      });
+
+      if (signal?.aborted) throw new Error('ABORTED');
+      const abortListener = () => {
+        void Downloader.cancel({ taskId }).catch(() => undefined);
+      };
+      signal?.addEventListener('abort', abortListener);
+
+      let result;
+      try {
+        result = await Downloader.download({
+          url: request.item.sourceUrl,
+          taskId,
+          videoId: request.item.videoId || '',
+          formatId: request.format.id,
+          audioOnly,
+          embedThumbnail: true,
+        });
+      } finally {
+        signal?.removeEventListener('abort', abortListener);
+      }
+
+      if (signal?.aborted) throw new Error('ABORTED');
+
+      const isAudio = audioOnly;
+      const ext = (result.name.split('.').pop() || request.format.extension) as 'mp4' | 'mp3';
+      return {
+        id: `dl-${Date.now()}`,
+        title: request.item.title,
+        author: request.item.author,
+        album: request.item.album || '',
+        platform: request.item.platform,
+        sourceUrl: request.item.sourceUrl,
+        mediaType: isAudio ? 'audio' : 'video',
+        extension: ext,
+        qualityLabel: request.format.quality,
+        formatSummary: isAudio
+          ? `صوت MP3 (${request.format.quality})`
+          : `فيديو MP4 (${request.format.quality})`,
+        sizeMb: Number((result.size / MB).toFixed(1)),
+        durationSeconds: request.item.durationSeconds,
+        durationLabel: request.item.durationLabel,
+        thumbnail: result.thumbPath || request.item.thumbnail,
+        createdAt: Date.now(),
+        isFavourite: false,
+        accentSeed: 2,
+        filePath: result.path,
+        thumbPath: result.thumbPath || undefined,
+      };
+    } catch (err) {
+      if (err instanceof Error && err.message === 'ABORTED') throw err;
+      if (signal?.aborted) throw new Error('ABORTED');
+      throw new Error(pluginErrorMessage(err, 'فشل التنزيل. تأكد من الاتصال وحاول مجدداً.'));
+    } finally {
+      await handle?.remove().catch(() => undefined);
+    }
   }
 }

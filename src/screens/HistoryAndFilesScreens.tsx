@@ -18,7 +18,7 @@ import { DownloadHistoryEntry, DownloadedMediaItem } from '@/src/types/media';
 import { MediaThumbnail } from '@/src/components/MediaThumbnail';
 import { ConfirmModal, EmptyState } from '@/src/components/ActionModals';
 import { STRINGS } from '@/src/i18n/strings';
-import { formatMb } from '@/src/utils/audioSynth';
+import { formatMb } from '@/src/utils/format';
 
 /* ---------------- 8. HISTORY SCREEN ---------------- */
 interface HistoryScreenProps {

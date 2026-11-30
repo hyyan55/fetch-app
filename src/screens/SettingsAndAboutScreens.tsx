@@ -8,6 +8,7 @@ import {
   Palette,
   Check,
   MessageCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { AppSettings, ThemePreference } from '@/src/types/media';
 import { Logo } from '@/src/components/Logo';
@@ -58,17 +59,21 @@ const ToggleRow: React.FC<ToggleRowProps> = ({
 interface SettingsScreenProps {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
-  onOpenFolderPicker: () => void;
   onExportBackup: () => void;
   onClearCache: () => void;
+  engineVersion: string;
+  engineUpdating: boolean;
+  onUpdateEngine: () => void;
 }
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   settings,
   onUpdateSettings,
-  onOpenFolderPicker,
   onExportBackup,
   onClearCache,
+  engineVersion,
+  engineUpdating,
+  onUpdateEngine,
 }) => {
   const themeOptions: Array<{ id: ThemePreference; label: string }> = [
     { id: 'system', label: STRINGS.settings.themeSystem },
@@ -140,6 +145,34 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               })
             }
           />
+        </div>
+
+        {/* Real engine update: downloads the newest yt-dlp without an app update */}
+        <div className="pt-4 flex items-center justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold text-[#0B2239] dark:text-white">
+              {STRINGS.settings.engineUpdateLabel}
+            </p>
+            <p className="text-xs text-[#0B2239]/60 dark:text-[#F2F7F9]/60 mt-0.5 leading-relaxed">
+              {STRINGS.settings.engineUpdateDesc}
+            </p>
+            <p className="text-[11px] font-bold text-[#146C94] dark:text-[#7FD1E8] mt-1 tabular-nums">
+              {STRINGS.settings.engineVersionLabel}: {engineVersion || STRINGS.settings.engineNotReady}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onUpdateEngine}
+            disabled={engineUpdating}
+            className="min-h-[44px] px-4 py-2 rounded-xl fetch-btn-gradient text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs shrink-0 cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 ${engineUpdating ? 'animate-spin' : ''}`} />
+            <span>
+              {engineUpdating
+                ? STRINGS.settings.engineUpdating
+                : STRINGS.settings.engineUpdateLabel}
+            </span>
+          </button>
         </div>
       </section>
 
@@ -218,12 +251,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </div>
         </div>
 
-        {/* Wide button: تحديد مجلد التنزيلات */}
-        <button
-          type="button"
-          onClick={onOpenFolderPicker}
-          className="w-full min-h-[50px] px-4 py-3 rounded-2xl bg-[#F2F7F9] dark:bg-[#071524] border border-[#146C94]/15 dark:border-[#7FD1E8]/20 flex items-center justify-between gap-3 text-right hover:border-[#19A7CE] transition-colors cursor-pointer"
-        >
+        {/* Download folder: fixed real path (Android scoped storage) */}
+        <div className="w-full min-h-[50px] px-4 py-3 rounded-2xl bg-[#F2F7F9] dark:bg-[#071524] border border-[#146C94]/15 dark:border-[#7FD1E8]/20 flex items-center justify-between gap-3 text-right">
           <span className="flex items-center gap-2.5 min-w-0">
             <Folder className="w-5 h-5 text-[#146C94] dark:text-[#7FD1E8] shrink-0" />
             <span className="min-w-0">
@@ -233,9 +262,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               <span dir="ltr" className="block text-[11px] text-[#146C94] dark:text-[#7FD1E8] truncate">
                 {settings.downloadFolder}
               </span>
+              <span className="block text-[11px] text-[#0B2239]/55 dark:text-[#F2F7F9]/55 mt-0.5">
+                {STRINGS.settings.downloadFolderNote}
+              </span>
             </span>
           </span>
-        </button>
+        </div>
 
         {/* Export Backup (gradient) & Clear Cache (light) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">

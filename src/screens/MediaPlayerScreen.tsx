@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -19,7 +19,8 @@ import { DownloadedMediaItem } from '@/src/types/media';
 import { MediaThumbnail } from '@/src/components/MediaThumbnail';
 import { EmptyState } from '@/src/components/ActionModals';
 import { STRINGS } from '@/src/i18n/strings';
-import { formatDuration } from '@/src/utils/audioSynth';
+import { formatDuration } from '@/src/utils/format';
+import { toDisplaySrc } from '@/src/utils/mediaSrc';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -32,6 +33,12 @@ interface MediaPlayerScreenProps {
   repeatMode: RepeatMode;
   shuffle: boolean;
   isMuted: boolean;
+  /** Resolved local file URL for the video element ('' for audio items). */
+  videoSrc: string;
+  onVideoRef: (el: HTMLVideoElement | null) => void;
+  onVideoTimeUpdate: (time: number) => void;
+  onVideoLoaded: (duration: number) => void;
+  onVideoEnded: () => void;
   onTogglePlay: () => void;
   onSeek: (timeSeconds: number) => void;
   onNext: () => void;
@@ -57,6 +64,11 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   repeatMode,
   shuffle,
   isMuted,
+  videoSrc,
+  onVideoRef,
+  onVideoTimeUpdate,
+  onVideoLoaded,
+  onVideoEnded,
   onTogglePlay,
   onSeek,
   onNext,
@@ -71,6 +83,25 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   onGoHome,
 }) => {
   const [expandedViewport, setExpandedViewport] = useState(false);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+
+  // Keep the real <video> element in sync with the shared playback state.
+  useEffect(() => {
+    const el = videoElRef.current;
+    if (!el) return;
+    el.playbackRate = playbackRate;
+    el.muted = isMuted;
+  }, [playbackRate, isMuted]);
+
+  useEffect(() => {
+    const el = videoElRef.current;
+    if (!el) return;
+    if (isPlaying) {
+      el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+  }, [isPlaying, videoSrc]);
 
   if (!item) {
     return (
@@ -95,22 +126,40 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   return (
     <div className="max-w-2xl mx-auto space-y-4">
       <div className="bg-white dark:bg-[#0B2239] rounded-3xl p-4 sm:p-6 border border-[#146C94]/10 dark:border-[#7FD1E8]/15 shadow-sm space-y-5">
-        {/* Visual Stage: Video viewport OR Audio cover art */}
+        {/* Visual Stage: real <video> element OR audio cover art */}
         {isVideo ? (
           <div
             className={`relative rounded-2xl overflow-hidden bg-[#0B2239] ${
               expandedViewport ? 'aspect-video sm:aspect-[16/9]' : 'aspect-video'
             }`}
           >
-            <MediaThumbnail
-              src={item.thumbnail}
-              alt={item.title}
-              mediaType="video"
-              className={`w-full h-full rounded-none transition-transform duration-700 ${
-                isPlaying ? 'scale-[1.03]' : 'scale-100'
-              }`}
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0B2239]/80 via-[#0B2239]/15 to-transparent" />
+            {videoSrc ? (
+              <video
+                ref={(el) => {
+                  videoElRef.current = el;
+                  onVideoRef(el);
+                }}
+                src={videoSrc}
+                poster={toDisplaySrc(item.thumbnail) || undefined}
+                playsInline
+                preload="metadata"
+                className="w-full h-full object-contain bg-black"
+                onTimeUpdate={(e) => onVideoTimeUpdate(e.currentTarget.currentTime)}
+                onLoadedMetadata={(e) => {
+                  const d = e.currentTarget.duration;
+                  if (Number.isFinite(d)) onVideoLoaded(d);
+                }}
+                onEnded={onVideoEnded}
+              />
+            ) : (
+              <MediaThumbnail
+                src={item.thumbnail}
+                alt={item.title}
+                mediaType="video"
+                className="w-full h-full rounded-none"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0B2239]/80 via-transparent to-transparent pointer-events-none" />
 
             {/* Subtle animated motion indicator while playing video */}
             {isPlaying && (
@@ -153,7 +202,18 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
 
               <button
                 type="button"
-                onClick={() => setExpandedViewport((v) => !v)}
+                onClick={() => {
+                  const el = videoElRef.current;
+                  if (el && document.fullscreenElement) {
+                    void document.exitFullscreen();
+                  } else if (el) {
+                    void el.requestFullscreen().catch(() => {
+                      setExpandedViewport((v) => !v);
+                    });
+                  } else {
+                    setExpandedViewport((v) => !v);
+                  }
+                }}
                 aria-label={
                   expandedViewport
                     ? STRINGS.player.exitFullscreen

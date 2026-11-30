@@ -12,14 +12,13 @@ import { ActiveDownloadItem } from '@/src/types/media';
 import { MediaThumbnail } from '@/src/components/MediaThumbnail';
 import { EmptyState } from '@/src/components/ActionModals';
 import { STRINGS } from '@/src/i18n/strings';
-import { formatMb } from '@/src/utils/audioSynth';
+import { formatMb } from '@/src/utils/format';
 
 interface ActiveDownloadsScreenProps {
   items: ActiveDownloadItem[];
   concurrentLimit: number;
   wifiOnly: boolean;
   isWifiConnected: boolean;
-  onToggleWifiSimulation: () => void;
   onPauseItem: (id: string) => void;
   onResumeItem: (id: string) => void;
   onCancelItem: (id: string) => void;
@@ -33,7 +32,6 @@ export const ActiveDownloadsScreen: React.FC<ActiveDownloadsScreenProps> = ({
   concurrentLimit,
   wifiOnly,
   isWifiConnected,
-  onToggleWifiSimulation,
   onPauseItem,
   onResumeItem,
   onCancelItem,
@@ -73,16 +71,6 @@ export const ActiveDownloadsScreen: React.FC<ActiveDownloadsScreenProps> = ({
             • {STRINGS.active.concurrentLimitNote} {concurrentLimit}
           </span>
         </div>
-
-        <button
-          type="button"
-          onClick={onToggleWifiSimulation}
-          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#F2F7F9] dark:bg-[#071524] border border-[#146C94]/15 dark:border-[#7FD1E8]/20 text-xs font-bold text-[#146C94] dark:text-[#7FD1E8] cursor-pointer whitespace-nowrap"
-        >
-          {isWifiConnected
-            ? STRINGS.active.switchToCellularDemo
-            : STRINGS.active.switchToWifiDemo}
-        </button>
       </div>
 
       {/* Wi-Fi Only Notice if cellular active */}
@@ -206,8 +194,9 @@ export const ActiveDownloadsScreen: React.FC<ActiveDownloadsScreenProps> = ({
                   <div className="flex items-center justify-between text-[11px] font-semibold text-[#0B2239]/70 dark:text-[#F2F7F9]/70 tabular-nums">
                     <span>{getStatusLabel(item)}</span>
                     <span>
-                      {formatMb(item.downloadedMb)} / {formatMb(item.totalMb)} (
-                      {item.progress}%)
+                      {item.totalMb > 0
+                        ? `${formatMb(item.downloadedMb)} / ${formatMb(item.totalMb)} (${item.progress}%)`
+                        : `${formatMb(item.downloadedMb)} • ${item.progress}%`}
                     </span>
                   </div>
                 </div>

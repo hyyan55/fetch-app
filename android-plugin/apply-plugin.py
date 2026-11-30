@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Apply FETCH's native Downloader plugin to a freshly generated Capacitor android/ tree.
+
+`npx cap add android` regenerates android/ from scratch on every CI build, so
+hand edits inside android/ would be wiped. This script re-applies them after
+`cap add android` (and after `cap sync`) and before `./gradlew assembleDebug`.
+
+Run from the repo root:  python3 android-plugin/apply-plugin.py
+
+Idempotent: every patch is skipped when its marker is already present, so
+running it twice is safe.
+"""
+
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PLUGIN_DIR = ROOT / "android-plugin"
+ANDROID_DIR = ROOT / "android"
+
+KOTLIN_VERSION = "2.2.10"
+YTDLP_VERSION = "0.18.1"
+
+
+def fail(msg: str) -> None:
+    print(f"apply-plugin: ERROR: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def insert_once(path: Path, anchor: str, insertion: str, marker: str) -> bool:
+    text = path.read_text(encoding="utf-8")
+    if marker in text:
+        print(f"  skip (already applied): {marker!r} in {path.name}")
+        return False
+    if anchor not in text:
+        fail(f"anchor not found in {path}:\n{anchor!r}")
+    text = text.replace(anchor, anchor + insertion, 1)
+    path.write_text(text, encoding="utf-8")
+    print(f"  patched: {path.name} (+{marker!r})")
+    return True
+
+
+def main() -> None:
+    if not ANDROID_DIR.is_dir():
+        fail("android/ not found — run `npx cap add android` first")
+
+    print("apply-plugin: copying plugin sources")
+    plugin_java_dir = ANDROID_DIR / "app/src/main/java/com/fetch/app/plugins"
+    plugin_java_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("DownloaderPlugin.kt",):
+        src = PLUGIN_DIR / name
+        if not src.is_file():
+            fail(f"missing plugin source: {src}")
+        shutil.copyfile(src, plugin_java_dir / name)
+        print(f"  copied: {name} -> {plugin_java_dir.relative_to(ROOT)}")
+
+    main_java_dir = ANDROID_DIR / "app/src/main/java/com/fetch/app"
+    main_kt = PLUGIN_DIR / "MainActivity.kt"
+    if not main_kt.is_file():
+        fail(f"missing plugin source: {main_kt}")
+    shutil.copyfile(main_kt, main_java_dir / "MainActivity.kt")
+    print("  copied: MainActivity.kt")
+    old_main = main_java_dir / "MainActivity.java"
+    if old_main.is_file():
+        old_main.unlink()
+        print("  removed: MainActivity.java (replaced by Kotlin version)")
+
+    print("apply-plugin: patching root build.gradle (Kotlin Gradle plugin)")
+    insert_once(
+        ANDROID_DIR / "build.gradle",
+        "classpath 'com.google.gms:google-services:4.5.0'",
+        "\n        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:"
+        + KOTLIN_VERSION
+        + "'",
+        "kotlin-gradle-plugin",
+    )
+
+    print("apply-plugin: patching app/build.gradle")
+    app_gradle = ANDROID_DIR / "app/build.gradle"
+    insert_once(
+        app_gradle,
+        "apply plugin: 'com.android.application'",
+        "\napply plugin: 'org.jetbrains.kotlin.android'",
+        "kotlin.android",
+    )
+    insert_once(
+        app_gradle,
+        "    implementation project(':capacitor-android')",
+        "\n    implementation \"org.jetbrains.kotlin:kotlin-stdlib:"
+        + KOTLIN_VERSION
+        + "\""
+        + "\n    def ytdlpVersion = \""
+        + YTDLP_VERSION
+        + "\""
+        + "\n    implementation \"io.github.junkfood02.youtubedl-android:library:$ytdlpVersion\""
+        + "\n    implementation \"io.github.junkfood02.youtubedl-android:ffmpeg:$ytdlpVersion\"",
+        "youtubedl-android",
+    )
+    insert_once(
+        app_gradle,
+        "            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'\n        }\n    }",
+        "\n    splits {\n"
+        "        abi {\n"
+        "            enable true\n"
+        "            reset()\n"
+        "            include 'arm64-v8a', 'armeabi-v7a'\n"
+        "            universalApk false\n"
+        "        }\n"
+        "    }",
+        "universalApk false",
+    )
+
+    print("apply-plugin: patching AndroidManifest.xml (extractNativeLibs)")
+    manifest = ANDROID_DIR / "app/src/main/AndroidManifest.xml"
+    text = manifest.read_text(encoding="utf-8")
+    if "extractNativeLibs" in text:
+        print("  skip (already applied): extractNativeLibs")
+    else:
+        anchor = '    <application\n'
+        if anchor not in text:
+            fail("anchor not found in AndroidManifest.xml: <application")
+        text = text.replace(
+            anchor,
+            '    <application\n        android:extractNativeLibs="true"\n',
+            1,
+        )
+        manifest.write_text(text, encoding="utf-8")
+        print("  patched: AndroidManifest.xml (+extractNativeLibs)")
+
+    print("apply-plugin: OK")
+
+
+if __name__ == "__main__":
+    main()

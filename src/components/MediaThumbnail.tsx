@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Film, Music, Image as ImageIcon } from 'lucide-react';
 import { MediaType } from '@/src/types/media';
+import { toDisplaySrc } from '@/src/utils/mediaSrc';
 
 interface MediaThumbnailProps {
   src: string;
@@ -16,6 +17,7 @@ export const MediaThumbnail: React.FC<MediaThumbnailProps> = ({
   className = 'w-16 h-16 rounded-xl',
 }) => {
   const [hasError, setHasError] = useState(false);
+  const displaySrc = toDisplaySrc(src);
 
   const FallbackIcon =
     mediaType === 'audio' ? Music : mediaType === 'image' ? ImageIcon : Film;
@@ -24,9 +26,9 @@ export const MediaThumbnail: React.FC<MediaThumbnailProps> = ({
     <div
       className={`relative overflow-hidden bg-gradient-to-br from-[#0B2239] via-[#146C94] to-[#19A7CE] shrink-0 flex items-center justify-center ${className}`}
     >
-      {!hasError && src ? (
+      {!hasError && displaySrc ? (
         <img
-          src={src}
+          src={displaySrc}
           alt={alt}
           referrerPolicy="no-referrer"
           onError={() => setHasError(true)}
