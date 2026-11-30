@@ -1,10 +1,15 @@
 package com.fetch.app.plugins
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -79,6 +84,124 @@ class DownloaderPlugin : Plugin() {
         val dir = File(downloadsDir(), "Statuses")
         if (!dir.exists()) dir.mkdirs()
         return dir
+    }
+
+    // ------------------------------------------------------------------
+    // All-files access (MANAGE_EXTERNAL_STORAGE).
+    //
+    // Android 11+ scoped storage: raw File writes to the public Download
+    // folder AND raw File reads of another app's Android/media folder
+    // (WhatsApp .Statuses) both need All Files Access — a Settings toggle,
+    // not a runtime dialog. Without it, yt-dlp dies with Errno 13
+    // Permission denied and the download fails instantly. So downloads
+    // deliberately stay in the public Download/FETCH folder (no silent
+    // fallback to a hidden app folder the user can never find); the app
+    // asks for the permission and reports the missing permission honestly.
+    // ------------------------------------------------------------------
+
+    private fun hasAllFilesAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    @PluginMethod
+    fun hasAllFilesAccess(call: PluginCall) {
+        call.resolve(JSObject().apply { put("granted", hasAllFilesAccess()) })
+    }
+
+    @PluginMethod
+    fun requestAllFilesAccess(call: PluginCall) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            context.startActivity(intent)
+            call.resolve(JSObject().apply { put("opened", true) })
+        } else {
+            call.resolve(JSObject().apply { put("opened", false) })
+        }
+    }
+
+    @PluginMethod
+    fun getDownloadsDir(call: PluginCall) {
+        call.resolve(JSObject().apply {
+            put("path", downloadsDir().absolutePath)
+            put("public", true)
+        })
+    }
+
+    /** Auto-detect the real WhatsApp .Statuses folder (no picker needed). */
+    @PluginMethod
+    fun listStatusesDirect(call: PluginCall) {
+        val folder = call.getString("folder") ?: "standard"
+        Thread {
+            try {
+                val candidates = if (folder == "business") {
+                    listOf(
+                        "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses",
+                        "WhatsApp Business/Media/.Statuses"
+                    )
+                } else {
+                    listOf(
+                        "Android/media/com.whatsapp/WhatsApp/Media/.Statuses",
+                        "WhatsApp/Media/.Statuses"
+                    )
+                }
+                val extRoot = Environment.getExternalStorageDirectory()
+                var found: File? = null
+                for (rel in candidates) {
+                    val dir = File(extRoot, rel)
+                    if (dir.exists() && dir.isDirectory && dir.canRead()) {
+                        found = dir
+                        break
+                    }
+                }
+                if (found == null) {
+                    call.resolve(JSObject().apply {
+                        put("statuses", JSArray())
+                        put("path", null as String?)
+                    })
+                    return@Thread
+                }
+                val arr = JSArray()
+                for (f in found.listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()) {
+                    if (!f.isFile) continue
+                    val ext = f.extension.lowercase()
+                    val mime = when (ext) {
+                        "jpg", "jpeg" -> "image/jpeg"
+                        "png" -> "image/png"
+                        "gif" -> "image/gif"
+                        "webp" -> "image/webp"
+                        "mp4" -> "video/mp4"
+                        "mkv" -> "video/x-matroska"
+                        "webm" -> "video/webm"
+                        "mov" -> "video/quicktime"
+                        else -> continue
+                    }
+                    arr.put(JSObject().apply {
+                        put("uri", f.absolutePath)
+                        put("name", f.name)
+                        put("size", f.length())
+                        put("mime", mime)
+                        put("lastModified", f.lastModified())
+                        put("type", if (mime.startsWith("video/")) "video" else "image")
+                    })
+                }
+                call.resolve(JSObject().apply {
+                    put("statuses", arr)
+                    put("path", found.absolutePath)
+                })
+            } catch (e: Exception) {
+                call.reject("list_failed", e)
+            }
+        }.start()
     }
 
     // ------------------------------------------------------------------
@@ -234,6 +357,13 @@ class DownloaderPlugin : Plugin() {
         val audioOnly = call.getBoolean("audioOnly", false) ?: false
         val embedThumbnail = call.getBoolean("embedThumbnail", false) ?: false
         if (!requireReady(call)) return
+        if (!hasAllFilesAccess()) {
+            call.reject(
+                "storage_permission",
+                "التنزيل يحتاج صلاحية الوصول لكل الملفات — امنحها من إعدادات التطبيق ثم أعد المحاولة"
+            )
+            return
+        }
         Thread {
             try {
                 val outDir = downloadsDir()
@@ -602,11 +732,19 @@ class DownloaderPlugin : Plugin() {
                     target = File(outDir, "${stem}_$n$ext")
                     n++
                 }
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(target).use { output -> input.copyTo(output) }
-                } ?: run {
-                    call.reject("save_failed", "تعذّر قراءة ملف الحالة")
-                    return@Thread
+                // Direct file path (auto-detected .Statuses entry): copy with
+                // the File API. SAF content:// URIs go through the resolver.
+                if (uriStr.startsWith("/")) {
+                    File(uriStr).inputStream().use { input ->
+                        FileOutputStream(target).use { output -> input.copyTo(output) }
+                    }
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(target).use { output -> input.copyTo(output) }
+                    } ?: run {
+                        call.reject("save_failed", "تعذّر قراءة ملف الحالة")
+                        return@Thread
+                    }
                 }
                 call.resolve(JSObject().apply {
                     put("path", target.absolutePath)

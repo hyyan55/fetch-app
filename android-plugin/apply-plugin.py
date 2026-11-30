@@ -120,11 +120,33 @@ def main() -> None:
         "universalApk false",
     )
 
+    # Storage permissions: All Files Access is what lets the app write to
+    # the public Download/FETCH folder and read WhatsApp's .Statuses folder
+    # directly on Android 11+ (scoped storage). Without it, yt-dlp dies
+    # with Errno 13 Permission denied. The legacy read/write permissions
+    # only apply on older Android versions.
+    print("apply-plugin: patching AndroidManifest.xml (storage permissions)")
+    manifest = ANDROID_DIR / "app/src/main/AndroidManifest.xml"
+    text = manifest.read_text(encoding="utf-8")
+    for perm in (
+        '<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />',
+        '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
+        '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
+    ):
+        if perm in text:
+            print(f"  skip (already applied): {perm.split(chr(34))[1]}")
+            continue
+        anchor = '    <uses-permission android:name="android.permission.INTERNET" />'
+        if anchor not in text:
+            fail("anchor not found in AndroidManifest.xml: INTERNET permission")
+        text = text.replace(anchor, anchor + "\n" + perm, 1)
+        print(f"  patched: AndroidManifest.xml (+{perm.split(chr(34))[1]})")
+    manifest.write_text(text, encoding="utf-8")
+
     # The manifest must NOT carry android:extractNativeLibs (AGP 9 rejects
     # it at package time when ABI splits are used — see packagingOptions
     # above). Strip it if a previous script version added it.
     print("apply-plugin: checking AndroidManifest.xml (no extractNativeLibs)")
-    manifest = ANDROID_DIR / "app/src/main/AndroidManifest.xml"
     text = manifest.read_text(encoding="utf-8")
     if "extractNativeLibs" in text:
         text = text.replace(' android:extractNativeLibs="true"', "")

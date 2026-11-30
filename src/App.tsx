@@ -133,6 +133,10 @@ export default function App() {
   const [whatsappStatuses, setWhatsappStatuses] = useState<WhatsAppStatusItem[]>([]);
   const [statusesHasFolder, setStatusesHasFolder] = useState(false);
 
+  // All Files Access (Android 11+): null = not checked yet.
+  const [allFilesAccess, setAllFilesAccess] = useState<boolean | null>(null);
+  const [storageBannerDismissed, setStorageBannerDismissed] = useState(false);
+
   // Engine status (real yt-dlp version from the native plugin)
   const [engineVersion, setEngineVersion] = useState('');
   const [engineUpdating, setEngineUpdating] = useState(false);
@@ -175,6 +179,18 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
     }, 3200);
+  }, []);
+
+  // All Files Access check (native only). Re-run after the user returns
+  // from the Settings screen (focus listener) and on screen changes.
+  const checkStorageAccess = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    try {
+      const { granted } = await Downloader.hasAllFilesAccess();
+      setAllFilesAccess(granted);
+    } catch {
+      // Keep the previous value; the grant card stays visible on retry.
+    }
   }, []);
 
   // Persist to localStorage
@@ -237,18 +253,55 @@ export default function App() {
         setDownloads((prev) => mergeScannedFiles(prev, files, DEFAULT_SETTINGS.downloadFolder));
       })
       .catch(() => {});
+    // Real downloads folder path (public Download/FETCH) + permission state.
+    Downloader.getDownloadsDir()
+      .then(({ path }) => {
+        setSettings((prev) =>
+          prev.downloadFolder === path ? prev : { ...prev, downloadFolder: path }
+        );
+      })
+      .catch(() => {});
+    void checkStorageAccess();
     return () => {
       cancelled = true;
     };
   }, []);
 
-  // WhatsApp statuses: read the REAL .Statuses folder via the native SAF
-  // plugin. Thumbnails are cached per file so the grid shows real previews.
+  // WhatsApp statuses: read the REAL .Statuses folder. First try the
+  // native auto-detection (no picker — needs All Files Access); fall back
+  // to the SAF folder the user picked before. Thumbnails are cached per
+  // file so the grid shows real previews.
   const loadStatuses = useCallback(async (folder: 'standard' | 'business') => {
     if (!isNativeAndroid()) {
       setStatusesHasFolder(false);
       setWhatsappStatuses([]);
       return;
+    }
+    try {
+      const direct = await Downloader.listStatusesDirect({ folder });
+      if (direct.path) {
+        setStatusesHasFolder(true);
+        setWhatsappStatuses(
+          direct.statuses.map((s) => ({
+            id: `wa-${s.uri}`,
+            title: s.name,
+            senderName: folder === 'business' ? 'واتس آب للأعمال' : 'واتس آب',
+            type: s.type,
+            thumbnail: toDisplaySrc(s.uri),
+            sizeMb: Number((s.size / 1048576).toFixed(1)),
+            durationLabel: s.type === 'video' ? '' : 'صورة',
+            durationSeconds: 0,
+            timeAgo: formatTimeAgo(s.lastModified),
+            folder,
+            saved: false,
+            uri: s.uri,
+          }))
+        );
+        return;
+      }
+    } catch {
+      // Auto-detection failed (no WhatsApp folder / no permission);
+      // fall through to the SAF folder flow below.
     }
     try {
       const { uri } = await Downloader.getStatusesFolder({ folder });
@@ -292,6 +345,18 @@ export default function App() {
     void loadStatuses(settings.whatsappFolder);
   }, [settings.whatsappFolder, loadStatuses]);
 
+  // Re-check All Files Access when the app regains focus (the user returns
+  // from the Settings toggle) and reload statuses if that screen is open.
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const onFocus = () => {
+      void checkStorageAccess();
+      if (screen === 'whatsapp_statuses') void loadStatuses(settings.whatsappFolder);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [checkStorageAccess, loadStatuses, screen, settings.whatsappFolder]);
+
   const handleChooseStatusesFolder = useCallback(async () => {
     if (!isNativeAndroid()) return;
     try {
@@ -303,6 +368,18 @@ export default function App() {
       // User cancelled the picker; nothing to do.
     }
   }, [settings.whatsappFolder, loadStatuses, showToast]);
+
+  const handleRequestAllFilesAccess = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    try {
+      await Downloader.requestAllFilesAccess();
+    } catch {
+      // Settings screen could not be opened; the grant card stays.
+    }
+    // The user grants in Settings and comes back; the focus listener
+    // re-checks. Check once now too in case access was already on.
+    await checkStorageAccess();
+  }, [checkStorageAccess]);
 
   const handleUpdateEngine = useCallback(async () => {
     if (engineUpdating || !isNativeAndroid()) return;
@@ -472,6 +549,27 @@ export default function App() {
             return;
           }
           setActiveDownloads((prev) => prev.filter((item) => item.id !== task.id));
+          // Never fail silently: show the REAL reason and keep a failed
+          // record in history, so a failed download is visible instead of
+          // an empty screen under a "started" toast.
+          showToast(
+            `${STRINGS.toasts.downloadFailed} ${pluginErrorMessage(err, 'فشل التنزيل')}`
+          );
+          setHistory((prev) => [
+            {
+              id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              title: task.title,
+              platform: task.platform,
+              sourceUrl: task.sourceUrl,
+              formatSummary: task.format.shortFormat,
+              sizeMb: 0,
+              status: 'failed',
+              dateLabel: formatArabicDate(Date.now()),
+              timestamp: Date.now(),
+              thumbnail: task.thumbnail,
+            },
+            ...prev,
+          ]);
         });
     });
   }, [
@@ -1013,27 +1111,55 @@ export default function App() {
         }`}
       >
         {screen === 'home' && (
-          <HomeScreen
-            urlInput={urlInput}
-            onUrlChange={(val) => {
-              setUrlInput(val);
-              if (analysisError) setAnalysisError(null);
-            }}
-            onPasteClick={handlePaste}
-            onAnalyzeClick={handleAnalyze}
-            isAnalyzing={isAnalyzing}
-            analysisError={analysisError}
-            downloads={downloads}
-            currentPlayingId={currentTrack?.id}
-            isPlayingState={isPlaying}
-            onPlay={(item) => startPlayback(item, true)}
-            onToggleFavourite={toggleFavourite}
-            onShare={handleShare}
-            onRename={(item) => setRenameTarget(item)}
-            onConvertToMp3={handleConvertToMp3}
-            onDelete={(item) => setDeleteTarget(item)}
-            onViewAll={() => setScreen('all_downloads')}
-          />
+          <>
+            {isNativeAndroid() && allFilesAccess === false && !storageBannerDismissed && (
+              <div className="mb-4 bg-white dark:bg-[#0B2239] rounded-2xl border border-[#D5B45C]/50 shadow-xs p-4">
+                <p className="text-sm font-extrabold text-[#0B2239] dark:text-white">
+                  {STRINGS.storage.grantTitle}
+                </p>
+                <p className="text-xs text-[#0B2239]/60 dark:text-[#F2F7F9]/60 leading-6 mt-1">
+                  {STRINGS.storage.grantBody}
+                </p>
+                <div className="flex gap-2 mt-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleRequestAllFilesAccess()}
+                    className="flex-1 min-h-[44px] rounded-xl fetch-btn-gradient text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    {STRINGS.storage.grantButton}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStorageBannerDismissed(true)}
+                    className="px-4 min-h-[44px] rounded-xl bg-[#F2F7F9] dark:bg-[#146C94]/20 text-[#0B2239] dark:text-white text-xs font-bold cursor-pointer"
+                  >
+                    {STRINGS.storage.grantLater}
+                  </button>
+                </div>
+              </div>
+            )}
+            <HomeScreen
+              urlInput={urlInput}
+              onUrlChange={(val) => {
+                setUrlInput(val);
+                if (analysisError) setAnalysisError(null);
+              }}
+              onPasteClick={handlePaste}
+              onAnalyzeClick={handleAnalyze}
+              isAnalyzing={isAnalyzing}
+              analysisError={analysisError}
+              downloads={downloads}
+              currentPlayingId={currentTrack?.id}
+              isPlayingState={isPlaying}
+              onPlay={(item) => startPlayback(item, true)}
+              onToggleFavourite={toggleFavourite}
+              onShare={handleShare}
+              onRename={(item) => setRenameTarget(item)}
+              onConvertToMp3={handleConvertToMp3}
+              onDelete={(item) => setDeleteTarget(item)}
+              onViewAll={() => setScreen('all_downloads')}
+            />
+          </>
         )}
 
         {screen === 'all_downloads' && (
@@ -1190,7 +1316,9 @@ export default function App() {
             statuses={whatsappStatuses}
             activeFolder={settings.whatsappFolder}
             hasFolder={statusesHasFolder}
+            allFilesAccess={allFilesAccess ?? false}
             onChooseFolder={() => void handleChooseStatusesFolder()}
+            onRequestAllFilesAccess={() => void handleRequestAllFilesAccess()}
             onChangeFolder={(folder) =>
               setSettings((prev) => ({ ...prev, whatsappFolder: folder }))
             }

@@ -111,6 +111,17 @@ export interface DownloaderPlugin {
     name: string;
     size: number;
   }>;
+  /** All Files Access (MANAGE_EXTERNAL_STORAGE) — needed on Android 11+ to
+   * write to the public Download folder and to read WhatsApp .Statuses. */
+  hasAllFilesAccess(): Promise<{ granted: boolean }>;
+  requestAllFilesAccess(): Promise<{ opened: boolean }>;
+  getDownloadsDir(): Promise<{ path: string; public: boolean }>;
+  /** Auto-detect the real .Statuses folder (no picker). path is null when
+   * no WhatsApp statuses folder exists or is readable. */
+  listStatusesDirect(options: { folder: string }): Promise<{
+    statuses: NativeStatusEntry[];
+    path: string | null;
+  }>;
   addListener(
     eventName: 'downloadProgress',
     listenerFunc: (payload: DownloadProgressPayload) => void,

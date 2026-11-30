@@ -6,6 +6,7 @@ import {
   Share2,
   Play,
   Image as ImageIcon,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { WhatsAppStatusItem } from '@/src/types/media';
@@ -18,7 +19,10 @@ interface WhatsAppStatusesScreenProps {
   statuses: WhatsAppStatusItem[];
   activeFolder: 'standard' | 'business';
   hasFolder: boolean;
+  /** All Files Access granted — auto-detection of .Statuses is possible. */
+  allFilesAccess: boolean;
   onChooseFolder: () => void;
+  onRequestAllFilesAccess: () => void;
   onChangeFolder: (folder: 'standard' | 'business') => void;
   onSaveStatus: (status: WhatsAppStatusItem) => void;
   onShareStatus: (status: WhatsAppStatusItem) => void;
@@ -28,7 +32,9 @@ export const WhatsAppStatusesScreen: React.FC<WhatsAppStatusesScreenProps> = ({
   statuses,
   activeFolder,
   hasFolder,
+  allFilesAccess,
   onChooseFolder,
+  onRequestAllFilesAccess,
   onChangeFolder,
   onSaveStatus,
   onShareStatus,
@@ -118,13 +124,41 @@ export const WhatsAppStatusesScreen: React.FC<WhatsAppStatusesScreenProps> = ({
 
       {/* Statuses 2-Column Grid */}
       {!hasFolder ? (
-        <EmptyState
-          icon={<Folder className="w-7 h-7" />}
-          title={STRINGS.whatsapp.noFolderTitle}
-          body={STRINGS.whatsapp.chooseFolderBody}
-          actionLabel={STRINGS.whatsapp.chooseFolder}
-          onAction={onChooseFolder}
-        />
+        allFilesAccess ? (
+          <EmptyState
+            icon={<Folder className="w-7 h-7" />}
+            title={STRINGS.whatsapp.noFolderTitle}
+            body={STRINGS.storage.noFolderAutoBody}
+            actionLabel={STRINGS.whatsapp.chooseFolder}
+            onAction={onChooseFolder}
+          />
+        ) : (
+          <div className="bg-white dark:bg-[#0B2239] rounded-3xl border border-[#146C94]/15 dark:border-[#7FD1E8]/15 shadow-xs p-6 text-center space-y-3">
+            <div className="mx-auto w-14 h-14 rounded-2xl bg-[#146C94]/10 flex items-center justify-center text-[#146C94]">
+              <ShieldCheck className="w-7 h-7" />
+            </div>
+            <h3 className="font-extrabold text-[#0B2239] dark:text-white">
+              {STRINGS.storage.grantTitle}
+            </h3>
+            <p className="text-xs sm:text-sm text-[#0B2239]/60 dark:text-[#F2F7F9]/60 leading-7">
+              {STRINGS.storage.grantBody}
+            </p>
+            <button
+              type="button"
+              onClick={onRequestAllFilesAccess}
+              className="w-full min-h-[48px] rounded-2xl fetch-btn-gradient text-white text-sm font-extrabold shadow-sm hover:opacity-90 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              {STRINGS.storage.grantButton}
+            </button>
+            <button
+              type="button"
+              onClick={onChooseFolder}
+              className="w-full min-h-[44px] rounded-2xl bg-[#F2F7F9] dark:bg-[#146C94]/20 text-[#0B2239] dark:text-white text-xs font-bold hover:bg-[#E8F0F3] dark:hover:bg-[#146C94]/30 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              {STRINGS.whatsapp.chooseFolder}
+            </button>
+          </div>
+        )
       ) : visibleStatuses.length === 0 ? (
         <EmptyState
           icon={<ImageIcon className="w-7 h-7" />}
