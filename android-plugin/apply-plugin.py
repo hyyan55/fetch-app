@@ -88,7 +88,8 @@ def main() -> None:
         + YTDLP_VERSION
         + "\""
         + "\n    implementation \"io.github.junkfood02.youtubedl-android:library:$ytdlpVersion\""
-        + "\n    implementation \"io.github.junkfood02.youtubedl-android:ffmpeg:$ytdlpVersion\"",
+        + "\n    implementation \"io.github.junkfood02.youtubedl-android:ffmpeg:$ytdlpVersion\""
+        + "\n    implementation 'androidx.documentfile:documentfile:1.0.1'",
         "youtubedl-android",
     )
     insert_once(

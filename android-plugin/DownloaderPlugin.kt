@@ -110,7 +110,7 @@ class DownloaderPlugin : Plugin() {
                     context,
                     if (nightly) YoutubeDL.UpdateChannel.NIGHTLY else YoutubeDL.UpdateChannel.STABLE
                 )
-                call.resolve(JSObject().apply { put("status", status.name) })
+                call.resolve(JSObject().apply { put("status", status?.name ?: "unknown") })
             } catch (e: Exception) {
                 call.reject("update_failed", e)
             }
@@ -522,7 +522,7 @@ class DownloaderPlugin : Plugin() {
     @PluginMethod
     fun pickStatusesFolder(call: PluginCall) {
         val folder = call.getString("folder") ?: "standard"
-        call.put("folder", folder)
+        call.getData().put("folder", folder)
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
@@ -533,7 +533,7 @@ class DownloaderPlugin : Plugin() {
     }
 
     @ActivityCallback
-    fun onStatusesFolderPicked(call: PluginCall, result: com.getcapacitor.ActivityResult) {
+    fun onStatusesFolderPicked(call: PluginCall, result: androidx.activity.result.ActivityResult) {
         val folder = call.getString("folder") ?: "standard"
         if (result.resultCode != Activity.RESULT_OK || result.data?.data == null) {
             call.reject("cancelled", "لم يتم اختيار مجلد")
