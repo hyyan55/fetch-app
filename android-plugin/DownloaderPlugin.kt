@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.getcapacitor.JSArray
@@ -401,8 +402,16 @@ class DownloaderPlugin : Plugin() {
                     })
                 }
                 if (resp.exitCode != 0) {
+                    // Some yt-dlp errors land on stdout, not stderr — read both.
                     val err = resp.err?.trim()?.takeLast(400) ?: ""
-                    call.reject("download_failed", if (err.isNotEmpty()) err else "فشل التنزيل (رمز الخروج ${resp.exitCode})")
+                    val out = resp.out?.trim()?.takeLast(400) ?: ""
+                    val detail = when {
+                        err.isNotEmpty() -> err
+                        out.isNotEmpty() -> out
+                        else -> "فشل التنزيل (رمز الخروج ${resp.exitCode})"
+                    }
+                    Log.e("FETCH", "download failed url=$url format=$formatId exit=${resp.exitCode} err=$err out=$out")
+                    call.reject("download_failed", detail)
                     return@Thread
                 }
                 val files = outDir.listFiles() ?: emptyArray()
@@ -429,10 +438,16 @@ class DownloaderPlugin : Plugin() {
                     put("dir", outDir.absolutePath)
                 })
             } catch (e: YoutubeDLException) {
+                Log.e("FETCH", "download failed url=$url", e)
                 call.reject("download_failed", errMessage(e, "فشل التنزيل — تحقق من الرابط والاتصال وحاول مجدداً"))
+            } catch (e: YoutubeDL.CanceledException) {
+                // destroyProcessById is only called from cancel() (user action),
+                // so a cancelled process is a user cancel, not a failure.
+                call.reject("cancelled", "تم الإلغاء")
             } catch (e: InterruptedException) {
                 call.reject("cancelled", errMessage(e, "تم الإلغاء"))
             } catch (e: Exception) {
+                Log.e("FETCH", "download failed url=$url", e)
                 call.reject("download_failed", errMessage(e, "فشل التنزيل — تحقق من الرابط والاتصال وحاول مجدداً"))
             }
         }.start()

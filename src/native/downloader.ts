@@ -182,3 +182,20 @@ function translateYtdlpError(message: string): string {
   }
   return message;
 }
+
+/** Raw technical detail of a failure (code + message), for the error-details
+ * view in History. Never shown in toasts — toasts stay human-readable.
+ * Returns a plain statement when the error arrived completely empty, which
+ * is itself a diagnosis (the bridge delivered no code and no message). */
+export function describeError(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  const raw = (err as { message?: unknown } | null)?.message;
+  const name = (err as { name?: unknown } | null)?.name;
+  const message = typeof raw === 'string' ? raw.trim() : '';
+  const parts: string[] = [];
+  if (typeof code === 'string' && code) parts.push(`code: ${code}`);
+  if (typeof name === 'string' && name && name !== 'Error') parts.push(`name: ${name}`);
+  if (message) parts.push(`message: ${message}`);
+  if (parts.length > 0) return parts.join('\n');
+  return 'خطأ فارغ بدون تفاصيل (no code, no message)';
+}

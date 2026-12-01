@@ -160,6 +160,13 @@ export const STRINGS = {
     retry: 'إعادة المحاولة',
     emptyTitle: 'سجل التنزيلات نظيف',
     emptyBody: 'ستُحفظ هنا كل محاولات التنزيل المكتملة والملغاة لتتمكن من إعادتها بسهولة.',
+    errorDetailsTitle: 'تفاصيل الخطأ',
+    errorDetailsBody:
+      'هذه التفاصيل التقنية توضح سبب الفشل بدقة — انسخها وأرسلها لنا لنعرف المشكلة.',
+    showDetails: 'تفاصيل الخطأ',
+    copyDetails: 'نسخ التفاصيل',
+    detailsCopied: 'تم نسخ التفاصيل',
+    close: 'إغلاق',
   },
 
   fileManager: {

@@ -19,6 +19,8 @@ import { MediaThumbnail } from '@/src/components/MediaThumbnail';
 import { ConfirmModal, EmptyState } from '@/src/components/ActionModals';
 import { STRINGS } from '@/src/i18n/strings';
 import { formatMb } from '@/src/utils/format';
+import { Clipboard } from '@capacitor/clipboard';
+import { isNativeAndroid } from '@/src/native/downloader';
 
 /* ---------------- 8. HISTORY SCREEN ---------------- */
 interface HistoryScreenProps {
@@ -33,6 +35,21 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   onClearHistory,
 }) => {
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [errorEntry, setErrorEntry] = useState<DownloadHistoryEntry | null>(null);
+  const [detailsCopied, setDetailsCopied] = useState(false);
+
+  const copyErrorDetails = async (text: string) => {
+    try {
+      if (isNativeAndroid()) {
+        await Clipboard.write({ string: text });
+      } else {
+        await navigator.clipboard.writeText(text);
+      }
+      setDetailsCopied(true);
+    } catch {
+      // Clipboard unavailable; the text stays visible to screenshot.
+    }
+  };
 
   const renderStatus = (status: DownloadHistoryEntry['status']) => {
     if (status === 'completed') {
@@ -112,14 +129,29 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
               </div>
 
               {(entry.status === 'failed' || entry.status === 'cancelled') && (
-                <button
-                  type="button"
-                  onClick={() => onRetry(entry)}
-                  className="min-h-[40px] px-3 py-2 rounded-xl fetch-btn-gradient text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition-transform"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{STRINGS.history.retry}</span>
-                </button>
+                <div className="flex flex-col gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onRetry(entry)}
+                    className="min-h-[40px] px-3 py-2 rounded-xl fetch-btn-gradient text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{STRINGS.history.retry}</span>
+                  </button>
+                  {entry.status === 'failed' && entry.errorDetail && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorEntry(entry);
+                        setDetailsCopied(false);
+                      }}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#F2F7F9] dark:bg-[#146C94]/20 text-[#0B2239] dark:text-[#7FD1E8] text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>{STRINGS.history.showDetails}</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           ))}
@@ -137,6 +169,50 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           setConfirmClearOpen(false);
         }}
       />
+
+      {/* Failed-download error details: the raw technical reason, so the
+          exact failure can be diagnosed instead of guessed at. */}
+      {errorEntry && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0B2239]/85 backdrop-blur-sm flex items-center justify-center p-5"
+          onClick={() => setErrorEntry(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-[#0B2239] rounded-3xl border border-[#146C94]/20 dark:border-[#7FD1E8]/20 shadow-2xl p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-extrabold text-[#0B2239] dark:text-white">
+              {STRINGS.history.errorDetailsTitle}
+            </h3>
+            <p className="text-xs text-[#0B2239]/70 dark:text-[#F2F7F9]/70 leading-6">
+              {STRINGS.history.errorDetailsBody}
+            </p>
+            <p className="text-xs font-bold text-[#0B2239] dark:text-white truncate">
+              {errorEntry.title}
+            </p>
+            <pre
+              dir="ltr"
+              className="text-[11px] leading-5 whitespace-pre-wrap break-words max-h-64 overflow-y-auto bg-[#F2F7F9] dark:bg-[#071524] text-[#0B2239] dark:text-[#F2F7F9] rounded-2xl p-3 text-left"
+            >
+              {errorEntry.errorDetail}
+            </pre>
+            <button
+              type="button"
+              onClick={() => void copyErrorDetails(errorEntry.errorDetail ?? '')}
+              className="w-full min-h-[44px] rounded-2xl fetch-btn-gradient text-white text-xs font-extrabold cursor-pointer active:scale-[0.98] transition-all"
+            >
+              {detailsCopied ? STRINGS.history.detailsCopied : STRINGS.history.copyDetails}
+            </button>
+            <button
+              type="button"
+              onClick={() => setErrorEntry(null)}
+              className="w-full min-h-[44px] rounded-2xl bg-[#F2F7F9] dark:bg-[#146C94]/20 text-[#0B2239] dark:text-white text-xs font-bold cursor-pointer active:scale-[0.98] transition-all"
+            >
+              {STRINGS.history.close}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -119,6 +119,9 @@ export interface DownloadHistoryEntry {
   author?: string;
   durationSeconds?: number;
   durationLabel?: string;
+  /** Raw technical error (code + message) captured when a download fails —
+   * the human toast never shows this; the details view does. */
+  errorDetail?: string;
 }
 
 export interface WhatsAppStatusItem {

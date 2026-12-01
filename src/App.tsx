@@ -22,6 +22,7 @@ import {
   Downloader,
   isNativeAndroid,
   pluginErrorMessage,
+  describeError,
   type NativeFileEntry,
 } from '@/src/native/downloader';
 import { Network } from '@capacitor/network';
@@ -604,6 +605,9 @@ export default function App() {
               dateLabel: formatArabicDate(Date.now()),
               timestamp: Date.now(),
               thumbnail: task.thumbnail,
+              errorDetail:
+                (err as { errorDetail?: string } | null)?.errorDetail ??
+                describeError(err),
             },
             ...prev,
           ]);

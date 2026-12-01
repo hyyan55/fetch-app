@@ -12,6 +12,7 @@ import {
   Downloader,
   isNativeAndroid,
   pluginErrorMessage,
+  describeError,
   type NativeVideoFormat,
   type NativeVideoInfo,
 } from '@/src/native/downloader';
@@ -163,7 +164,11 @@ export class NativeExtractor implements Extractor {
     try {
       info = await Downloader.extractInfo({ url });
     } catch (err) {
-      throw new Error(pluginErrorMessage(err, 'تعذر تحليل هذا الرابط حالياً. تأكد من الاتصال وحاول مجدداً.'));
+      const e = new Error(
+        pluginErrorMessage(err, 'تعذر تحليل هذا الرابط حالياً. تأكد من الاتصال وحاول مجدداً.')
+      );
+      (e as Error & { errorDetail?: string }).errorDetail = describeError(err);
+      throw e;
     }
 
     const platform = mapExtractor(info.extractor || '', url);
@@ -295,7 +300,11 @@ export class NativeExtractor implements Extractor {
     } catch (err) {
       if (err instanceof Error && err.message === 'ABORTED') throw err;
       if (signal?.aborted) throw new Error('ABORTED');
-      throw new Error(pluginErrorMessage(err, 'فشل التنزيل. تأكد من الاتصال وحاول مجدداً.'));
+      // Keep the human message for the toast, but carry the raw detail
+      // along so the failed history entry can show exactly what happened.
+      const e = new Error(pluginErrorMessage(err, 'فشل التنزيل. تأكد من الاتصال وحاول مجدداً.'));
+      (e as Error & { errorDetail?: string }).errorDetail = describeError(err);
+      throw e;
     } finally {
       await handle?.remove().catch(() => undefined);
     }
