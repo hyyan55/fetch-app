@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -77,6 +78,18 @@ class DownloaderPlugin : Plugin() {
      * and the user sees a code instead of a reason. */
     private fun errMessage(e: Exception, fallback: String): String =
         e.message?.takeIf { it.isNotBlank() } ?: fallback
+
+    /** Files written with the raw File API are invisible to Gallery apps
+     * until MediaScanner indexes them — without this the app says "saved"
+     * but the user finds nothing in the Gallery. Call after every
+     * successful write to a public folder. */
+    private fun scanIntoGallery(path: String) {
+        try {
+            MediaScannerConnection.scanFile(context, arrayOf(path), null, null)
+        } catch (e: Exception) {
+            Log.w("Downloader", "MediaScanner failed for $path", e)
+        }
+    }
 
     private fun downloadsDir(): File {
         val dir = File(
@@ -429,6 +442,7 @@ class DownloaderPlugin : Plugin() {
                 val thumb = files.firstOrNull {
                     it.nameWithoutExtension == base && it.extension.lowercase() == "jpg"
                 }
+                scanIntoGallery(media.absolutePath)
                 call.resolve(JSObject().apply {
                     put("taskId", taskId)
                     put("path", media.absolutePath)
@@ -594,6 +608,7 @@ class DownloaderPlugin : Plugin() {
                     call.reject("convert_failed", "فشل تحويل الملف إلى MP3")
                     return@Thread
                 }
+                scanIntoGallery(out.absolutePath)
                 call.resolve(JSObject().apply {
                     put("path", out.absolutePath)
                     put("name", out.name)
@@ -767,6 +782,7 @@ class DownloaderPlugin : Plugin() {
                         return@Thread
                     }
                 }
+                scanIntoGallery(target.absolutePath)
                 call.resolve(JSObject().apply {
                     put("path", target.absolutePath)
                     put("name", target.name)

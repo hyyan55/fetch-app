@@ -292,7 +292,7 @@ export const STRINGS = {
     playlistStarted: 'بدأ تنزيل مقاطع القائمة المحددة',
     downloadFailed: 'فشل التنزيل:',
     downloadCompleted: 'اكتمل التنزيل بنجاح:',
-    statusSaved: 'تم حفظ الحالة بجودتها الأصلية في التنزيلات',
+    statusSaved: 'تم حفظ الحالة بجودتها الأصلية — ستجدها في المعرض',
     renamed: 'تم تحديث اسم الملف بنجاح',
     deleted: 'تم حذف الملف بنجاح',
     shared: 'تم تجهيز رابط/ملف المشاركة',

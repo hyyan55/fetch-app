@@ -393,8 +393,19 @@ export default function App() {
       void autoPasteFromClipboard();
       if (screen === 'whatsapp_statuses') void loadStatuses(settings.whatsappFolder);
     };
+    // A Capacitor WebView does NOT reliably fire window 'focus' when the
+    // app returns from the background — the window stays "focused" the
+    // whole time, so a link copied in another app never auto-pasted.
+    // visibilitychange DOES fire on return to the foreground.
+    const onVisibility = () => {
+      if (!document.hidden) onFocus();
+    };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [checkStorageAccess, loadStatuses, screen, settings.whatsappFolder, autoPasteFromClipboard]);
 
   const handleChooseStatusesFolder = useCallback(async () => {
