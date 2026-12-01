@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Clipboard,
   Sparkles,
@@ -15,6 +15,8 @@ import { EmptyState } from '@/src/components/ActionModals';
 import { DownloadedMediaItem } from '@/src/types/media';
 import { STRINGS } from '@/src/i18n/strings';
 import { formatMb } from '@/src/utils/format';
+import { Clipboard as CapacitorClipboard } from '@capacitor/clipboard';
+import { isNativeAndroid } from '@/src/native/downloader';
 
 interface HomeScreenProps {
   urlInput: string;
@@ -23,6 +25,10 @@ interface HomeScreenProps {
   onAnalyzeClick: (overrideUrl?: string) => void;
   isAnalyzing: boolean;
   analysisError: string | null;
+  /** Raw technical reason behind the analysis error (same pattern as the
+   * failed-download details) — without it, a failed analysis is a dead
+   * end: the user sees "check connection" and nobody knows why. */
+  analysisErrorDetail?: string | null;
   downloads: DownloadedMediaItem[];
   currentPlayingId?: string;
   isPlayingState: boolean;
@@ -42,6 +48,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onAnalyzeClick,
   isAnalyzing,
   analysisError,
+  analysisErrorDetail,
   downloads,
   currentPlayingId,
   isPlayingState,
@@ -57,6 +64,29 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const audioCount = downloads.filter((d) => d.mediaType === 'audio').length;
   const videoCount = downloads.filter((d) => d.mediaType === 'video').length;
   const recentDownloads = downloads.slice(0, 4);
+
+  // Analysis error details: collapsed by default; reset whenever a new
+  // error (or a cleared error) arrives.
+  const [showAnalysisDetail, setShowAnalysisDetail] = useState(false);
+  const [analysisDetailsCopied, setAnalysisDetailsCopied] = useState(false);
+  useEffect(() => {
+    setShowAnalysisDetail(false);
+    setAnalysisDetailsCopied(false);
+  }, [analysisErrorDetail]);
+
+  const copyAnalysisDetail = async () => {
+    if (!analysisErrorDetail) return;
+    try {
+      if (isNativeAndroid()) {
+        await CapacitorClipboard.write({ string: analysisErrorDetail });
+      } else {
+        await navigator.clipboard.writeText(analysisErrorDetail);
+      }
+      setAnalysisDetailsCopied(true);
+    } catch {
+      // Clipboard unavailable; the text stays visible to screenshot.
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,10 +151,47 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             {analysisError && (
               <div
                 role="alert"
-                className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0B2239]/5 dark:bg-[#146C94]/20 border border-[#146C94]/25 text-xs font-semibold text-[#0B2239] dark:text-[#7FD1E8]"
+                className="px-3.5 py-2.5 rounded-xl bg-[#0B2239]/5 dark:bg-[#146C94]/20 border border-[#146C94]/25 text-xs font-semibold text-[#0B2239] dark:text-[#7FD1E8] space-y-2"
               >
-                <AlertCircle className="w-4 h-4 shrink-0 text-[#146C94] dark:text-[#7FD1E8]" />
-                <span>{analysisError}</span>
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-[#146C94] dark:text-[#7FD1E8]" />
+                  <span>{analysisError}</span>
+                </div>
+                {analysisErrorDetail && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowAnalysisDetail((v) => !v)}
+                      className="text-[11px] font-bold text-[#146C94] dark:text-[#7FD1E8] underline underline-offset-2 cursor-pointer"
+                    >
+                      {showAnalysisDetail
+                        ? STRINGS.history.close
+                        : STRINGS.history.showDetails}
+                    </button>
+                    {showAnalysisDetail && (
+                      <div className="space-y-2">
+                        <pre
+                          dir="ltr"
+                          className="text-[11px] leading-5 whitespace-pre-wrap break-words max-h-48 overflow-y-auto bg-white dark:bg-[#071524] text-[#0B2239] dark:text-[#F2F7F9] rounded-xl p-3 text-left font-normal"
+                        >
+                          {analysisErrorDetail}
+                        </pre>
+                        <button
+                          type="button"
+                          onClick={() => void copyAnalysisDetail()}
+                          className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#F2F7F9] dark:bg-[#146C94]/20 text-[#0B2239] dark:text-[#7FD1E8] text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform"
+                        >
+                          <Clipboard className="w-3.5 h-3.5" />
+                          <span>
+                            {analysisDetailsCopied
+                              ? STRINGS.history.detailsCopied
+                              : STRINGS.history.copyDetails}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             )}
 

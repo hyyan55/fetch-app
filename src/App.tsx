@@ -157,6 +157,7 @@ export default function App() {
   const [urlInput, setUrlInput] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [analysisErrorDetail, setAnalysisErrorDetail] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
 
   // Modals & Toasts
@@ -657,6 +658,7 @@ export default function App() {
   const handleAnalyze = async (overrideUrl?: string) => {
     const targetUrl = (overrideUrl ?? urlInput).trim();
     setAnalysisError(null);
+    setAnalysisErrorDetail(null);
     if (!targetUrl) {
       setAnalysisError(STRINGS.analysis.invalidUrl);
       return;
@@ -670,6 +672,9 @@ export default function App() {
       const message =
         err instanceof Error ? err.message : STRINGS.analysis.analysisError;
       setAnalysisError(message);
+      setAnalysisErrorDetail(
+        (err as { errorDetail?: string } | null)?.errorDetail ?? null
+      );
     } finally {
       setIsAnalyzing(false);
     }
@@ -1310,11 +1315,13 @@ export default function App() {
               onUrlChange={(val) => {
                 setUrlInput(val);
                 if (analysisError) setAnalysisError(null);
+                if (analysisErrorDetail) setAnalysisErrorDetail(null);
               }}
               onPasteClick={handlePaste}
               onAnalyzeClick={handleAnalyze}
               isAnalyzing={isAnalyzing}
               analysisError={analysisError}
+              analysisErrorDetail={analysisErrorDetail}
               downloads={downloads}
               currentPlayingId={currentTrack?.id}
               isPlayingState={isPlaying}
