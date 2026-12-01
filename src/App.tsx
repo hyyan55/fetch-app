@@ -27,6 +27,7 @@ import {
 } from '@/src/native/downloader';
 import { Network } from '@capacitor/network';
 import { Clipboard } from '@capacitor/clipboard';
+import { Share } from '@capacitor/share';
 
 import { Header } from '@/src/components/Header';
 import { SideDrawer } from '@/src/components/SideDrawer';
@@ -916,7 +917,41 @@ export default function App() {
     }
   };
 
-  const handleShare = async (item: { title: string; sourceUrl?: string }) => {
+  const handleShare = async (item: {
+    title: string;
+    sourceUrl?: string;
+    /** Absolute on-device path of the real file to share (download or status). */
+    filePath?: string;
+    /** Several absolute paths — shared together (ACTION_SEND_MULTIPLE). */
+    filePaths?: string[];
+  }) => {
+    // On native Android, share the REAL file, not just its name.
+    // The old code only sent the filename as text through navigator.share,
+    // so the share sheet showed a bare hash name like
+    // "3204e2dc....jpg" and no file at all. @capacitor/share needs a
+    // file:// URL; its FileProvider is declared by apply-plugin.py
+    // (neither Capacitor core nor the plugin declares it).
+    if (isNativeAndroid()) {
+      const paths = (item.filePaths ?? (item.filePath ? [item.filePath] : [])).filter(
+        (p) => p.startsWith('/'),
+      );
+      if (paths.length > 0) {
+        try {
+          const urls = paths.map((p) => `file://${p}`);
+          if (urls.length === 1) {
+            await Share.share({ url: urls[0], dialogTitle: 'مشاركة' });
+          } else {
+            await Share.share({ files: urls, dialogTitle: 'مشاركة' });
+          }
+          return;
+        } catch (err) {
+          // User dismissed the chooser: stay silent, don't fall through
+          // to copying the filename as text. Any other failure falls
+          // through to the text share below.
+          if (err instanceof Error && /cancel/i.test(err.message)) return;
+        }
+      }
+    }
     const shareText = `${item.title}${item.sourceUrl ? `\n${item.sourceUrl}` : ''}`;
     if (navigator.share) {
       try {
@@ -932,6 +967,26 @@ export default function App() {
       // ignore
     }
     showToast(STRINGS.toasts.shared);
+  };
+
+  /** Share a WhatsApp status file. Auto-detected statuses are absolute
+   * paths (shared directly); SAF-picked ones are content:// URIs, so the
+   * file is first staged into the app cache, then shared. */
+  const handleShareStatus = async (status: { title: string; uri?: string }) => {
+    if (!status.uri) {
+      await handleShare({ title: status.title });
+      return;
+    }
+    if (status.uri.startsWith('/')) {
+      await handleShare({ title: status.title, filePath: status.uri });
+      return;
+    }
+    try {
+      const staged = await Downloader.cacheStatusFile({ uri: status.uri });
+      await handleShare({ title: status.title, filePath: staged.path });
+    } catch {
+      await handleShare({ title: status.title });
+    }
   };
 
   const handleConvertToMp3 = async (videoItem: DownloadedMediaItem) => {
@@ -1343,6 +1398,9 @@ export default function App() {
             onShareMultiple={(items) => {
               handleShare({
                 title: `${items.length} ملفات من FETCH`,
+                filePaths: items
+                  .map((i) => i.filePath)
+                  .filter((p): p is string => !!p),
               });
             }}
             onOpenFolderSettings={() => showToast(settings.downloadFolder)}
@@ -1390,7 +1448,7 @@ export default function App() {
               setSettings((prev) => ({ ...prev, whatsappFolder: folder }))
             }
             onSaveStatus={(status) => void handleSaveWhatsAppStatus(status)}
-            onShareStatus={(st) => handleShare({ title: st.title })}
+            onShareStatus={(st) => void handleShareStatus(st)}
           />
         )}
 
