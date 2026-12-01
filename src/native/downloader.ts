@@ -134,6 +134,13 @@ export interface DownloaderPlugin {
     statuses: NativeStatusEntry[];
     path: string | null;
   }>;
+  /** A link shared into FETCH from another app (share sheet). The plugin
+   * clears the pending link after the read, so each share is delivered once. */
+  getSharedText(): Promise<{ text: string | null }>;
+  addListener(
+    eventName: 'sharedText',
+    listenerFunc: (payload: { text: string }) => void,
+  ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'downloadProgress',
     listenerFunc: (payload: DownloadProgressPayload) => void,
@@ -143,6 +150,18 @@ export interface DownloaderPlugin {
 export const Downloader = registerPlugin<DownloaderPlugin>('Downloader');
 
 export const isNativeAndroid = (): boolean => Capacitor.getPlatform() === 'android';
+
+/** Pulls a link shared into FETCH from another app's share sheet, once.
+ * Returns null on web or when nothing was shared. */
+export async function getSharedText(): Promise<string | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    const { text } = await Downloader.getSharedText();
+    return text ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /** Human-readable message for a plugin rejection (Capacitor wraps errors).
  * A bare error code (e.g. "download_failed") is NEVER a reason: the user

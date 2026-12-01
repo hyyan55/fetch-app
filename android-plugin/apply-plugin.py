@@ -189,6 +189,34 @@ def main() -> None:
         manifest.write_text(text, encoding="utf-8")
         print("  patched: AndroidManifest.xml (+FileProvider .fileprovider)")
 
+    # Share sheet (ACTION_SEND, text/plain): FETCH must appear in Android's
+    # share menu next to Snaptube etc., so a video link shared from TikTok,
+    # Instagram, Facebook or YouTube opens FETCH with the link. The plugin
+    # (DownloaderPlugin) reads the shared URL from the intent. singleTask
+    # launchMode (template default) delivers a share into onNewIntent when
+    # the app is already running.
+    print("apply-plugin: patching AndroidManifest.xml (share intent-filter)")
+    text = manifest.read_text(encoding="utf-8")
+    if "android.intent.action.SEND" in text:
+        print("  skip (already applied): ACTION_SEND intent-filter")
+    else:
+        share_filter = (
+            "\n            <intent-filter>\n"
+            '                <action android:name="android.intent.action.SEND" />\n'
+            '                <category android:name="android.intent.category.DEFAULT" />\n'
+            '                <data android:mimeType="text/plain" />\n'
+            "            </intent-filter>\n"
+        )
+        anchor = (
+            '                <category android:name="android.intent.category.LAUNCHER" />\n'
+            "            </intent-filter>"
+        )
+        if anchor not in text:
+            fail("anchor not found in AndroidManifest.xml: LAUNCHER intent-filter")
+        text = text.replace(anchor, anchor + share_filter, 1)
+        manifest.write_text(text, encoding="utf-8")
+        print("  patched: AndroidManifest.xml (+ACTION_SEND share intent-filter)")
+
     print("apply-plugin: writing res/xml/file_paths.xml")
     xml_dir = ANDROID_DIR / "app/src/main/res/xml"
     xml_dir.mkdir(parents=True, exist_ok=True)

@@ -47,6 +47,9 @@ class DownloaderPlugin : Plugin() {
 
     override fun load() {
         super.load()
+        // A link shared into FETCH from another app lands in the launch
+        // intent — capture it now; the web side pulls it with getSharedText().
+        captureSharedText(activity?.intent)
         Thread {
             try {
                 YoutubeDL.getInstance().init(context)
@@ -63,6 +66,47 @@ class DownloaderPlugin : Plugin() {
                 android.util.Log.e("Downloader", "Engine init failed", e)
             }
         }.start()
+    }
+
+    // A link shared into FETCH from another app (Android share sheet, like
+    // Snaptube): the other app sends ACTION_SEND with the video URL as
+    // EXTRA_TEXT. The link is captured on launch (load) and on every new
+    // intent while the app runs (handleOnNewIntent — the Bridge forwards
+    // onNewIntent to all plugins), and the web side pulls it once with
+    // getSharedText() or receives it live via the "sharedText" event.
+    private var pendingSharedText: String? = null
+
+    private fun captureSharedText(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        if (intent.type != "text/plain") return
+        val raw = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        // Shared text is often "caption https://..." — take the first URL.
+        val url = Regex("https?://\\S+").find(raw)?.value
+            ?.trimEnd('.', ',', ')', ']', '"', '\'') ?: return
+        pendingSharedText = url
+    }
+
+    override fun handleOnNewIntent(intent: Intent) {
+        super.handleOnNewIntent(intent)
+        val before = pendingSharedText
+        captureSharedText(intent)
+        val url = pendingSharedText
+        if (url != null && url != before) {
+            notifyListeners("sharedText", JSObject().apply { put("text", url) })
+        }
+    }
+
+    @PluginMethod
+    fun getSharedText(call: PluginCall) {
+        // Fallback: re-read the current activity intent. A share that
+        // arrives while the app is backgrounded lands via onNewIntent, and
+        // MainActivity forwards it with setIntent().
+        if (pendingSharedText == null) {
+            captureSharedText(activity?.intent)
+        }
+        val text = pendingSharedText
+        pendingSharedText = null
+        call.resolve(JSObject().apply { put("text", text) })
     }
 
     private fun requireReady(call: PluginCall): Boolean {

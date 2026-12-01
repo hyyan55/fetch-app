@@ -1,5 +1,6 @@
 package com.fetch.app
 
+import android.content.Intent
 import android.os.Bundle
 import com.fetch.app.plugins.DownloaderPlugin
 import com.getcapacitor.BridgeActivity
@@ -11,5 +12,13 @@ class MainActivity : BridgeActivity() {
         // invisible to the WebView ("plugin is not implemented on android").
         registerPlugin(DownloaderPlugin::class.java)
         super.onCreate(savedInstanceState)
+    }
+
+    // A share that arrives while the app is backgrounded lands here; keep
+    // the activity intent current so the plugin can re-read it (see
+    // DownloaderPlugin.getSharedText).
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 }

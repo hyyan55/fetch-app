@@ -20,11 +20,13 @@ import { formatArabicDate, formatTimeAgo } from '@/src/utils/format';
 import { toDisplaySrc } from '@/src/utils/mediaSrc';
 import {
   Downloader,
+  getSharedText,
   isNativeAndroid,
   pluginErrorMessage,
   describeError,
   type NativeFileEntry,
 } from '@/src/native/downloader';
+import type { PluginListenerHandle } from '@capacitor/core';
 import { Network } from '@capacitor/network';
 import { Clipboard } from '@capacitor/clipboard';
 import { Share } from '@capacitor/share';
@@ -672,6 +674,49 @@ export default function App() {
       setIsAnalyzing(false);
     }
   };
+
+  // Links shared into FETCH from other apps (share sheet, like Snaptube).
+  // The plugin captures the ACTION_SEND text; a shared link is analysed
+  // immediately — that is the point of sharing into FETCH. The dedupe ref
+  // stops the same share being analysed twice (live event + foreground
+  // re-check can both fire for one share).
+  const handleAnalyzeRef = useRef(handleAnalyze);
+  handleAnalyzeRef.current = handleAnalyze;
+  const lastSharedUrlRef = useRef<string | null>(null);
+  const handleSharedUrl = useCallback(async (text: string) => {
+    const url =
+      /https?:\/\/\S+/i.exec(text)?.[0]?.replace(/[.,)\]"']+$/, '') ?? '';
+    if (!url || url === lastSharedUrlRef.current) return;
+    lastSharedUrlRef.current = url;
+    setScreen('home');
+    setUrlInput(url);
+    setAnalysisError(null);
+    await handleAnalyzeRef.current(url);
+  }, []);
+
+  const checkSharedLink = useCallback(async () => {
+    const text = await getSharedText();
+    if (text) await handleSharedUrl(text);
+  }, [handleSharedUrl]);
+
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    void checkSharedLink();
+    let listener: PluginListenerHandle | undefined;
+    void Downloader.addListener('sharedText', (payload) => {
+      void handleSharedUrl(payload.text);
+    }).then((h) => {
+      listener = h;
+    });
+    const onVisibility = () => {
+      if (!document.hidden) void checkSharedLink();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      void listener?.remove();
+    };
+  }, [checkSharedLink, handleSharedUrl]);
 
   const handleConfirmDownload = (
     selectedItemIds: string[],
