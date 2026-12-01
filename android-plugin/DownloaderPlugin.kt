@@ -273,6 +273,19 @@ class DownloaderPlugin : Plugin() {
         if (!requireReady(call)) return
         Thread {
             try {
+                // TikTok photo posts (/photo/<id>) are NOT supported by
+                // yt-dlp at all — the extractor rejects them with
+                // "Unsupported URL". Detect them up front (resolving
+                // vt/vm.tiktok.com short links first, which hide the
+                // /photo/ path) so the user gets the true reason instead
+                // of a misleading "check your connection".
+                if (isTiktokPhotoUrl(url)) {
+                    call.reject(
+                        "tiktok_photo_unsupported",
+                        "منشور صور من تيك توك — غير مدعوم حالياً، المحرك يدعم روابط الفيديو فقط"
+                    )
+                    return@Thread
+                }
                 val info = YoutubeDL.getInstance().getInfo(url)
                 val formats = info.formats
                 if (formats.isNullOrEmpty()) {
@@ -325,6 +338,35 @@ class DownloaderPlugin : Plugin() {
                 call.reject("extract_failed", errMessage(e, "تعذّر تحليل الرابط — تحقق من الرابط والاتصال وحاول مجدداً"))
             }
         }.start()
+    }
+
+    /** True when the URL is a TikTok photo post. Short links
+     * (vt.tiktok.com / vm.tiktok.com) hide the /photo/ path, so they are
+     * resolved first with a plain HTTP request (GET, body never read —
+     * only the final URL after redirects matters). Any resolve failure
+     * returns false, falling through to the normal yt-dlp path. */
+    private fun isTiktokPhotoUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.contains("tiktok.com") && lower.contains("/photo/")) return true
+        if (!(lower.contains("vt.tiktok.com") || lower.contains("vm.tiktok.com"))) return false
+        return try {
+            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 10_000
+            conn.requestMethod = "GET"
+            conn.setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+            )
+            conn.connect()
+            val finalUrl = conn.url.toString().lowercase()
+            conn.disconnect()
+            finalUrl.contains("/photo/")
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /** Runs yt-dlp --flat-playlist --dump-single-json and parses entries. */

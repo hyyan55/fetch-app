@@ -157,6 +157,8 @@ const PLUGIN_CODE_MESSAGES: Record<string, string> = {
   missing_url: 'الرابط غير صحيح',
   invalid_url: 'الرابط غير صالح — الصق رابطاً يبدأ بـ http',
   cancelled: 'تم إلغاء التنزيل',
+  tiktok_photo_unsupported:
+    'منشور صور من تيك توك — غير مدعوم حالياً، المحرك يدعم روابط الفيديو فقط',
   save_failed: 'تعذّر حفظ الحالة',
   list_failed: 'تعذّر قراءة الملفات',
 };
@@ -166,6 +168,7 @@ const YTDLP_ERROR_TRANSLATIONS: Array<[string, string]> = [
     "Sign in to confirm you're not a bot",
     'يوتيوب طلب تأكيد أنك لست روبوتاً — جرّب رابطاً آخر أو أعد المحاولة لاحقاً',
   ],
+  ['Unsupported URL', 'هذا الرابط غير مدعوم من المحرك حالياً — جرّب رابط فيديو'],
   ['Video unavailable', 'الفيديو غير متاح'],
   ['Private video', 'الفيديو خاص ولا يمكن تنزيله'],
   ['This video is no longer available', 'الفيديو لم يعد متاحاً'],
