@@ -260,6 +260,7 @@ export const STRINGS = {
 
   player: {
     nowPlaying: 'يعمل الآن',
+    tapToHideControls: 'اضغط على الفيديو لإخفاء الأزرار',
     noMediaTitle: 'لم يتم تشغيل أي ملف بعد',
     noMediaBody: 'اختر أي فيديو أو مقطع صوتي من تنزيلاتك لتشغيله في المشغل المدمج.',
     speed: 'السرعة',

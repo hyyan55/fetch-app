@@ -40,12 +40,22 @@ function bytesToMb(bytes: number): number {
   return Number((bytes / MB).toFixed(1));
 }
 
+/** Size estimate from a bitrate (kbps) and the video duration, used when
+ * yt-dlp reports no filesize at all (e.g. Facebook DASH formats):
+ * bytes = kilobits/sec × 1000 × seconds / 8. */
+function bytesFromBitrate(kbps: number, durationSeconds: number): number {
+  if (!kbps || kbps <= 0 || !durationSeconds || durationSeconds <= 0) return 0;
+  return (kbps * 1000 * durationSeconds) / 8;
+}
+
 /**
  * Builds the quality picker from the REAL formats yt-dlp reported.
  * Video-only DASH formats are paired with bestaudio (merged by FFmpeg);
  * combined formats are used as-is; audio-only formats become MP3 options.
+ * Sizes come from filesize first, then from bitrate × duration — a quality
+ * with neither shows no size instead of a fake one.
  */
-function buildFormats(formats: NativeVideoFormat[]): MediaFormatOption[] {
+function buildFormats(formats: NativeVideoFormat[], durationSeconds: number): MediaFormatOption[] {
   const out: MediaFormatOption[] = [];
 
   const videoOnly = formats.filter(
@@ -58,7 +68,14 @@ function buildFormats(formats: NativeVideoFormat[]): MediaFormatOption[] {
     (f) => (!f.vcodec || f.vcodec === 'none') && f.acodec && f.acodec !== 'none',
   );
 
-  const bestAudioBytes = audioOnly.reduce((max, f) => Math.max(max, f.filesize || 0), 0);
+  const bestAudioBytes = audioOnly.reduce(
+    (max, f) =>
+      Math.max(
+        max,
+        f.filesize || bytesFromBitrate(f.abr || f.tbr, durationSeconds),
+      ),
+    0,
+  );
 
   // One entry per distinct quality, best (largest) stream wins.
   // Quality is the SHORTER edge: a vertical 1080x1920 video is 1080p,
@@ -74,7 +91,8 @@ function buildFormats(formats: NativeVideoFormat[]): MediaFormatOption[] {
   for (const q of qualities) {
     const f = byQuality.get(q)!;
     const hasAudio = f.acodec && f.acodec !== 'none';
-    const size = bytesToMb((f.filesize || 0) + (hasAudio ? 0 : bestAudioBytes));
+    const videoBytes = f.filesize || bytesFromBitrate(f.tbr, durationSeconds);
+    const size = bytesToMb(videoBytes + (hasAudio ? 0 : bestAudioBytes));
     out.push({
       id: hasAudio ? f.formatId : `${f.formatId}+bestaudio`,
       mediaType: 'video',
@@ -108,7 +126,9 @@ function buildFormats(formats: NativeVideoFormat[]): MediaFormatOption[] {
       shortFormat: `MP3 (${label})`,
       extension: 'mp3',
       quality: label,
-      estimatedSizeMb: bytesToMb(f.filesize || 0),
+      estimatedSizeMb: bytesToMb(
+        f.filesize || bytesFromBitrate(f.abr || f.tbr, durationSeconds),
+      ),
     });
   }
   if (audioOnly.length > 0 && out.every((o) => o.mediaType === 'video')) {
@@ -198,7 +218,7 @@ export class NativeExtractor implements Extractor {
       };
     }
 
-    const formats = buildFormats(info.formats || []);
+    const formats = buildFormats(info.formats || [], info.duration || 0);
     if (formats.length === 0) {
       throw new Error('تعذّر استخراج أي صيغة قابلة للتنزيل من هذا الرابط.');
     }
@@ -237,16 +257,37 @@ export class NativeExtractor implements Extractor {
         if (payload.taskId !== taskId) return;
         const now = Date.now();
         const elapsedSec = Math.max(0.1, (now - lastTime) / 1000);
-        const downloadedMb = totalMb > 0 ? (payload.progress / 100) * totalMb : 0;
+        // Real byte counts from yt-dlp win over the estimate: they are
+        // exact and cumulative across merged video+audio parts. The
+        // estimate is only the fallback before the first sized progress
+        // line arrives (so the row shows a size immediately, not "—").
+        const realTotalMb = payload.totalBytes ? payload.totalBytes / MB : 0;
+        const realDownloadedMb = payload.downloadedBytes
+          ? payload.downloadedBytes / MB
+          : 0;
+        const effectiveTotalMb = realTotalMb > 0 ? realTotalMb : totalMb;
+        const downloadedMb =
+          realDownloadedMb > 0
+            ? realDownloadedMb
+            : effectiveTotalMb > 0
+              ? (payload.progress / 100) * effectiveTotalMb
+              : 0;
+        const realSpeedMbps = payload.speedBytesPerSec
+          ? payload.speedBytesPerSec / MB
+          : 0;
         const speedMbps =
-          totalMb > 0 ? Math.max(0, (downloadedMb - lastDownloadedMb) / elapsedSec) : 0;
+          realSpeedMbps > 0
+            ? realSpeedMbps
+            : effectiveTotalMb > 0
+              ? Math.max(0, (downloadedMb - lastDownloadedMb) / elapsedSec)
+              : 0;
         lastTime = now;
         lastDownloadedMb = downloadedMb;
         onProgress({
           progress: Math.round(payload.progress),
           speedMbps: Number(speedMbps.toFixed(1)),
           downloadedMb: Number(downloadedMb.toFixed(1)),
-          totalMb,
+          totalMb: Number(effectiveTotalMb.toFixed(1)),
         });
       });
 

@@ -16,6 +16,11 @@ export interface NativeVideoFormat {
   width: number;
   fps: number;
   filesize: number;
+  /** Total bitrate in kbps (yt-dlp `tbr`) — size fallback when filesize
+   * is absent: size ≈ tbr × duration. */
+  tbr: number;
+  /** Audio bitrate in kbps (yt-dlp `abr`) — same fallback for audio. */
+  abr: number;
   vcodec: string;
   acodec: string;
 }
@@ -74,6 +79,13 @@ export interface DownloadProgressPayload {
   taskId: string;
   progress: number;
   eta: number;
+  /** Real byte counts parsed from yt-dlp's own progress line (exact,
+   * cumulative across merged video+audio parts). Absent on lines that
+   * carry no size (e.g. "of Unknown"). */
+  downloadedBytes?: number;
+  totalBytes?: number;
+  /** Real speed in bytes/sec from the progress line. */
+  speedBytesPerSec?: number;
 }
 
 export interface DownloaderPlugin {

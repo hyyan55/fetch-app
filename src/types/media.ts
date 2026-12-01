@@ -21,7 +21,8 @@ export interface MediaFormatOption {
   extension: 'mp4' | 'mp3';
   quality: string; // e.g., "1080p", "320 kbps"
   estimatedSizeMb: number;
-  /** Real pixel size, e.g. "1080×1920" — shown when the size is unknown. */
+  /** Real pixel size, e.g. "1080×1920" — shown next to the size, or alone
+   * when the size is unknown. */
   resolution?: string;
 }
 

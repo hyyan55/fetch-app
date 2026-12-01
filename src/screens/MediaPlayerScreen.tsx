@@ -83,7 +83,15 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   onGoHome,
 }) => {
   const [expandedViewport, setExpandedViewport] = useState(false);
+  /** Tap the video to hide/show the on-video buttons while it plays. */
+  const [controlsVisible, setControlsVisible] = useState(true);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
+
+  // When the video pauses or ends, bring the controls back so the
+  // play button is never hidden while the video is stopped.
+  useEffect(() => {
+    if (!isPlaying) setControlsVisible(true);
+  }, [isPlaying]);
 
   // Keep the real <video> element in sync with the shared playback state.
   useEffect(() => {
@@ -128,10 +136,12 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
       <div className="bg-white dark:bg-[#0B2239] rounded-3xl p-4 sm:p-6 border border-[#146C94]/10 dark:border-[#7FD1E8]/15 shadow-sm space-y-5">
         {/* Visual Stage: real <video> element OR audio cover art */}
         {isVideo ? (
+          <>
           <div
             className={`relative rounded-2xl overflow-hidden bg-[#0B2239] ${
               expandedViewport ? 'aspect-video sm:aspect-[16/9]' : 'aspect-video'
             }`}
+            onClick={() => setControlsVisible((v) => !v)}
           >
             {videoSrc ? (
               <video
@@ -159,22 +169,38 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 className="w-full h-full rounded-none"
               />
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0B2239]/80 via-transparent to-transparent pointer-events-none" />
+            <div
+              className={`absolute inset-0 bg-gradient-to-t from-[#0B2239]/80 via-transparent to-transparent pointer-events-none transition-opacity duration-300 ${
+                controlsVisible ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
 
             {/* Subtle animated motion indicator while playing video */}
             {isPlaying && (
-              <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-[#0B2239]/75 text-[#7FD1E8] text-[11px] font-bold flex items-center gap-1.5">
+              <div
+                className={`absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-[#0B2239]/75 text-[#7FD1E8] text-[11px] font-bold flex items-center gap-1.5 transition-opacity duration-300 ${
+                  controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
+              >
                 <span className="w-1.5 h-3 bg-[#19A7CE] rounded-full animate-pulse" />
                 <span>{STRINGS.player.nowPlaying}</span>
               </div>
             )}
 
-            {/* Center Play/Pause overlay */}
+            {/* Center Play/Pause overlay — only the circle itself is a
+              button; taps anywhere else on the video toggle the controls
+              (the stage onClick), so hiding the buttons never blocks
+              play/pause. */}
             <button
               type="button"
-              onClick={onTogglePlay}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePlay();
+              }}
               aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
-              className="absolute inset-0 flex items-center justify-center cursor-pointer"
+              className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 cursor-pointer transition-opacity duration-300 ${
+                controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
             >
               <span className="w-16 h-16 rounded-full bg-[#19A7CE]/90 text-white flex items-center justify-center shadow-xl hover:scale-105 transition-transform">
                 {isPlaying ? (
@@ -186,10 +212,17 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
             </button>
 
             {/* Video bottom corner controls */}
-            <div className="absolute bottom-2.5 inset-x-3 flex items-center justify-between text-white">
+            <div
+              className={`absolute bottom-2.5 inset-x-3 flex items-center justify-between text-white transition-opacity duration-300 ${
+                controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
+            >
               <button
                 type="button"
-                onClick={onToggleMute}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleMute();
+                }}
                 aria-label="كتم الصوت"
                 className="w-9 h-9 rounded-full bg-[#0B2239]/75 flex items-center justify-center cursor-pointer"
               >
@@ -202,7 +235,8 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
 
               <button
                 type="button"
-                onClick={() => {
+                onClick={(e) => {
+                  e.stopPropagation();
                   const el = videoElRef.current;
                   if (el && document.fullscreenElement) {
                     void document.exitFullscreen();
@@ -229,6 +263,12 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
               </button>
             </div>
           </div>
+          {controlsVisible && (
+            <p className="text-[11px] text-center text-[#0B2239]/55 dark:text-[#F2F7F9]/55 -mt-3">
+              {STRINGS.player.tapToHideControls}
+            </p>
+          )}
+          </>
         ) : (
           <div className="flex flex-col items-center pt-2">
             <div className="relative w-56 h-56 sm:w-64 sm:h-64 rounded-3xl overflow-hidden shadow-xl border border-[#19A7CE]/25">

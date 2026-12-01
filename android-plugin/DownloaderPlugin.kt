@@ -296,6 +296,11 @@ class DownloaderPlugin : Plugin() {
                         put("width", f.width)
                         put("fps", f.fps)
                         put("filesize", if (f.fileSize > 0) f.fileSize else f.fileSizeApproximate)
+                        // Bitrates (kbps) — the size fallback when yt-dlp
+                        // reports no filesize at all (e.g. Facebook DASH
+                        // formats): size ≈ bitrate × duration.
+                        put("tbr", f.tbr)
+                        put("abr", f.abr)
                         put("vcodec", f.vcodec ?: "")
                         put("acodec", f.acodec ?: "")
                     })
@@ -364,6 +369,29 @@ class DownloaderPlugin : Plugin() {
         }
     }
 
+    /** Parses a yt-dlp progress line such as
+     * "[download]  12.3% of  45.23MiB at  1.23MiB/s ETA 00:30".
+     * Returns (totalBytes, speedBytesPerSec) — either may be null: the
+     * total is absent for "of Unknown", the speed for the final
+     * "100% of ... in 00:30" line and for "at Unknown speed". */
+    private fun parseDownloadLine(line: String): Pair<Long?, Long?> {
+        fun toBytes(value: String, unit: String): Long {
+            val v = value.toDoubleOrNull() ?: return 0L
+            val mult = when (unit) {
+                "KiB" -> 1024L
+                "MiB" -> 1024L * 1024L
+                "GiB" -> 1024L * 1024L * 1024L
+                else -> 1L
+            }
+            return (v * mult).toLong()
+        }
+        val totalMatch = Regex("""of\s+([\d.]+)\s*(KiB|MiB|GiB|B)\b""").find(line)
+        val total = totalMatch?.let { toBytes(it.groupValues[1], it.groupValues[2]) }
+        val speedMatch = Regex("""at\s+([\d.]+)\s*(KiB|MiB|GiB|B)/s""").find(line)
+        val speed = speedMatch?.let { toBytes(it.groupValues[1], it.groupValues[2]) }
+        return total to speed
+    }
+
     // ------------------------------------------------------------------
     // Download a real file with live progress
     // ------------------------------------------------------------------
@@ -407,11 +435,39 @@ class DownloaderPlugin : Plugin() {
                 req.addOption("--write-thumbnail")
                 req.addOption("--convert-thumbnails", "jpg")
                 req.addOption("-o", File(outDir, "%(id)s.%(ext)s").absolutePath)
-                val resp = YoutubeDL.getInstance().execute(req, taskId) { progress, eta, _line ->
+                // Real byte counts from yt-dlp's own progress lines, so the
+                // UI shows the TRUE size instead of an estimate (or nothing).
+                // Merged downloads (video, then audio) print one "[download]"
+                // sequence per file: when the total changes, the previous
+                // file is done and its bytes join the completed base, so
+                // downloaded/total stay cumulative across both parts.
+                var baseBytes = 0L
+                var currentTotalBytes = 0L
+                val resp = YoutubeDL.getInstance().execute(req, taskId) { progress, eta, line ->
+                    var downloadedBytes: Long? = null
+                    var totalBytes: Long? = null
+                    var speedBytesPerSec: Long? = null
+                    if (line != null) {
+                        val (parsedTotal, parsedSpeed) = parseDownloadLine(line)
+                        if (parsedTotal != null) {
+                            if (currentTotalBytes > 0L && parsedTotal != currentTotalBytes) {
+                                baseBytes += currentTotalBytes
+                            }
+                            currentTotalBytes = parsedTotal
+                        }
+                        if (currentTotalBytes > 0L) {
+                            downloadedBytes = baseBytes + (progress / 100.0 * currentTotalBytes).toLong()
+                            totalBytes = baseBytes + currentTotalBytes
+                        }
+                        speedBytesPerSec = parsedSpeed
+                    }
                     notifyListeners("downloadProgress", JSObject().apply {
                         put("taskId", taskId)
                         put("progress", progress)
                         put("eta", eta)
+                        if (downloadedBytes != null) put("downloadedBytes", downloadedBytes)
+                        if (totalBytes != null) put("totalBytes", totalBytes)
+                        if (speedBytesPerSec != null) put("speedBytesPerSec", speedBytesPerSec)
                     })
                 }
                 if (resp.exitCode != 0) {
