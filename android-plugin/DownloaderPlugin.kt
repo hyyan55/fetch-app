@@ -27,6 +27,7 @@ import com.yausername.ffmpeg.FFmpeg
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Downloader — the REAL FETCH engine.
@@ -44,6 +45,11 @@ class DownloaderPlugin : Plugin() {
 
     private var engineReady = false
     private var initError: String? = null
+
+    /** Direct HTTP downloads (TikTok photos/music): taskId -> connection, so
+     * cancel() can abort them the same way it kills yt-dlp processes. */
+    private val directDownloads = ConcurrentHashMap<String, java.net.HttpURLConnection>()
+    private val cancelledDirectTasks = ConcurrentHashMap.newKeySet<String>()
 
     override fun load() {
         super.load()
@@ -413,6 +419,141 @@ class DownloaderPlugin : Plugin() {
         }
     }
 
+    // ------------------------------------------------------------------
+    // TikTok photo posts: yt-dlp rejects them outright ("Unsupported
+    // URL"), so they get their own extractor. The post page itself
+    // carries everything: imagePost.images[].imageURL.urlList[] and
+    // music.playUrl inside __UNIVERSAL_DATA_FOR_REHYDRATION__
+    // (webapp.reflow.video.detail -> itemInfo -> itemStruct). A regex
+    // fallback covers page-structure changes. The music playUrl is a
+    // real MP3 file (verified 2026-12-01: 128 kbps, ID3v2.4).
+    // ------------------------------------------------------------------
+
+    private fun httpGetText(url: String, timeoutMs: Int = 15_000): String? {
+        return try {
+            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.requestMethod = "GET"
+            conn.setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+            )
+            conn.connect()
+            if (conn.responseCode != java.net.HttpURLConnection.HTTP_OK) return null
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun unescapeJsonString(s: String): String =
+        s.replace("\\u002F", "/").replace("\\/", "/").replace("\\u0026", "&")
+
+    /** Parses a TikTok photo post page into image URLs + music URL, or null. */
+    private fun parseTiktokPhotoPost(html: String): JSObject? {
+        var images: List<String> = emptyList()
+        var musicUrl: String? = null
+        var musicTitle = ""
+        var title = ""
+        var author = ""
+        var postId = ""
+        // Primary: the rehydration JSON blob.
+        try {
+            val startMarker = "__UNIVERSAL_DATA_FOR_REHYDRATION__"
+            val start = html.indexOf(startMarker)
+            if (start >= 0) {
+                val jsonStart = html.indexOf('>', start) + 1
+                val jsonEnd = html.indexOf("</script>", jsonStart)
+                if (jsonStart > 0 && jsonEnd > jsonStart) {
+                    val root = JSONObject(html.substring(jsonStart, jsonEnd))
+                    val item = root.optJSONObject("__DEFAULT_SCOPE__")
+                        ?.optJSONObject("webapp.reflow.video.detail")
+                        ?.optJSONObject("itemInfo")
+                        ?.optJSONObject("itemStruct")
+                    if (item != null) {
+                        postId = item.optString("id", "")
+                        title = item.optString("desc", "")
+                        val authorObj = item.optJSONObject("author")
+                        author = authorObj?.optString("nickname", "")
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: authorObj?.optString("uniqueId", "") ?: ""
+                        val imgs = item.optJSONObject("imagePost")?.optJSONArray("images")
+                        if (imgs != null) {
+                            val list = mutableListOf<String>()
+                            for (i in 0 until imgs.length()) {
+                                val u = imgs.optJSONObject(i)
+                                    ?.optJSONObject("imageURL")
+                                    ?.optJSONArray("urlList")
+                                    ?.optString(0, "")
+                                if (!u.isNullOrEmpty()) list.add(u)
+                            }
+                            images = list
+                        }
+                        val music = item.optJSONObject("music")
+                        musicUrl = music?.optString("playUrl", "")?.takeIf { it.isNotEmpty() }
+                        musicTitle = music?.optString("title", "") ?: ""
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Fall through to the regex fallback below.
+        }
+        // Fallback: raw regex scan (page structure changed, JSON path moved).
+        if (images.isEmpty()) {
+            images = Regex("\"imageURL\":\\{\"urlList\":\\[\"([^\"]+)\"")
+                .findAll(html)
+                .map { unescapeJsonString(it.groupValues[1]) }
+                .distinct()
+                .toList()
+        }
+        if (musicUrl == null) {
+            musicUrl = Regex("\"playUrl\":\"([^\"]+)\"").find(html)
+                ?.groupValues?.get(1)?.let { unescapeJsonString(it) }
+                ?.takeIf { it.isNotEmpty() }
+        }
+        if (title.isEmpty()) {
+            title = Regex("\"shareMeta\":\\{\"desc\":\"([^\"]*)\"").find(html)
+                ?.groupValues?.get(1)?.let { unescapeJsonString(it) } ?: ""
+        }
+        if (images.isEmpty()) return null
+        val imagesJson = org.json.JSONArray()
+        images.forEach { imagesJson.put(it) }
+        return JSObject().apply {
+            put("isPhotoPost", true)
+            put("id", postId)
+            put("title", title)
+            put("author", author)
+            put("images", imagesJson)
+            put("musicUrl", musicUrl ?: "")
+            put("musicTitle", musicTitle)
+        }
+    }
+
+    @PluginMethod
+    fun extractPhotoPost(call: PluginCall) {
+        val url = call.getString("url") ?: return call.reject("missing_url")
+        Thread {
+            try {
+                val html = httpGetText(url)
+                    ?: return@Thread call.reject(
+                        "photo_fetch_failed",
+                        "تعذّر تحميل صفحة منشور الصور — تحقق من الاتصال وحاول مجدداً"
+                    )
+                val post = parseTiktokPhotoPost(html)
+                    ?: return@Thread call.reject(
+                        "photo_no_images",
+                        "لم أجد صوراً في هذا المنشور — قد يكون خاصاً أو محمياً"
+                    )
+                call.resolve(post)
+            } catch (e: Exception) {
+                call.reject("photo_fetch_failed", errMessage(e, "تعذّر قراءة منشور الصور"))
+            }
+        }.start()
+    }
+
     /** Runs yt-dlp --flat-playlist --dump-single-json and parses entries. */
     private fun probePlaylist(url: String): JSObject? {
         return try {
@@ -609,11 +750,114 @@ class DownloaderPlugin : Plugin() {
         }.start()
     }
 
+    // ------------------------------------------------------------------
+    // Direct file download (TikTok photo-post images + music): plain
+    // CDN files, no yt-dlp involved. Same "downloadProgress" events as
+    // the yt-dlp path, so the UI progress handling works unchanged.
+    // ------------------------------------------------------------------
+
+    @PluginMethod
+    fun downloadFile(call: PluginCall) {
+        val url = call.getString("url") ?: return call.reject("missing_url")
+        val taskId = call.getString("taskId") ?: url.hashCode().toString()
+        val fileName = call.getString("fileName") ?: return call.reject("missing_url")
+        if (!hasAllFilesAccess()) {
+            call.reject(
+                "storage_permission",
+                "التنزيل يحتاج صلاحية الوصول لكل الملفات — امنحها من إعدادات التطبيق ثم أعد المحاولة"
+            )
+            return
+        }
+        Thread {
+            var conn: java.net.HttpURLConnection? = null
+            try {
+                val outDir = downloadsDir()
+                if (!outDir.exists() && !outDir.mkdirs()) {
+                    call.reject("download_failed", "تعذّر إنشاء مجلد التنزيلات")
+                    return@Thread
+                }
+                conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 20_000
+                conn.readTimeout = 30_000
+                conn.requestMethod = "GET"
+                conn.setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+                        "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+                )
+                directDownloads[taskId] = conn
+                conn.connect()
+                if (conn.responseCode != java.net.HttpURLConnection.HTTP_OK) {
+                    call.reject("download_failed", "تعذّر تنزيل الملف (HTTP ${conn.responseCode})")
+                    return@Thread
+                }
+                val total = conn.contentLengthLong.takeIf { it > 0 } ?: 0L
+                val outFile = File(outDir, fileName)
+                var downloaded = 0L
+                val startedAt = System.currentTimeMillis()
+                var lastNotified = 0L
+                conn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotified >= 200 || downloaded == total) {
+                                lastNotified = now
+                                val elapsedSec = ((now - startedAt) / 1000.0).coerceAtLeast(0.5)
+                                val speed = (downloaded / elapsedSec).toLong()
+                                val progress = if (total > 0) (downloaded * 100.0 / total).toFloat() else 0f
+                                notifyListeners("downloadProgress", JSObject().apply {
+                                    put("taskId", taskId)
+                                    put("progress", progress)
+                                    put("eta", 0)
+                                    put("downloadedBytes", downloaded)
+                                    if (total > 0) put("totalBytes", total)
+                                    put("speedBytesPerSec", speed)
+                                })
+                            }
+                        }
+                    }
+                }
+                scanIntoGallery(outFile.absolutePath)
+                call.resolve(JSObject().apply {
+                    put("taskId", taskId)
+                    put("path", outFile.absolutePath)
+                    put("name", outFile.name)
+                    put("size", outFile.length())
+                    put("thumbPath", "")
+                    put("dir", outDir.absolutePath)
+                })
+            } catch (e: java.io.IOException) {
+                // A disconnect() from cancel() surfaces as an IOException here.
+                if (cancelledDirectTasks.remove(taskId)) {
+                    call.reject("cancelled", "تم الإلغاء")
+                } else {
+                    call.reject("download_failed", errMessage(e, "فشل التنزيل — تحقق من الاتصال وحاول مجدداً"))
+                }
+            } catch (e: Exception) {
+                call.reject("download_failed", errMessage(e, "فشل التنزيل — تحقق من الاتصال وحاول مجدداً"))
+            } finally {
+                directDownloads.remove(taskId)
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        }.start()
+    }
+
     @PluginMethod
     fun cancel(call: PluginCall) {
         val taskId = call.getString("taskId") ?: return call.reject("missing_task_id")
         val destroyed = YoutubeDL.getInstance().destroyProcessById(taskId)
-        call.resolve(JSObject().apply { put("cancelled", destroyed) })
+        val direct = directDownloads.remove(taskId)
+        if (direct != null) {
+            cancelledDirectTasks.add(taskId)
+            try { direct.disconnect() } catch (_: Exception) {}
+        }
+        call.resolve(JSObject().apply { put("cancelled", destroyed || direct != null) })
     }
 
     // ------------------------------------------------------------------

@@ -130,6 +130,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   };
 
   const isVideo = item.mediaType === 'video';
+  const isImage = item.mediaType === 'image';
 
   return (
     <div className="max-w-2xl mx-auto space-y-4">
@@ -269,6 +270,14 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
             </p>
           )}
           </>
+        ) : isImage ? (
+          <div className="rounded-2xl overflow-hidden bg-black">
+            <img
+              src={toDisplaySrc(item.filePath) || toDisplaySrc(item.thumbnail) || ''}
+              alt={item.title}
+              className="w-full max-h-[65vh] object-contain"
+            />
+          </div>
         ) : (
           <div className="flex flex-col items-center pt-2">
             <div className="relative w-56 h-56 sm:w-64 sm:h-64 rounded-3xl overflow-hidden shadow-xl border border-[#19A7CE]/25">
@@ -332,7 +341,10 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
           </div>
         </div>
 
-        {/* Seek Bar */}
+        {/* Seek Bar, Transport & Speed — hidden for photos, which have
+          no playback. */}
+        {!isImage && (
+          <>
         <div className="space-y-1.5">
           <input
             type="range"
@@ -455,6 +467,8 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
         <p className="text-[11px] text-center text-[#0B2239]/55 dark:text-[#F2F7F9]/55">
           {STRINGS.player.backgroundHint}
         </p>
+          </>
+        )}
       </div>
     </div>
   );

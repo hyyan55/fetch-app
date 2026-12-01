@@ -738,9 +738,16 @@ export default function App() {
     const blockedByWifi = settings.wifiOnly && !isWifiConnected;
 
     const newTasks: ActiveDownloadItem[] = chosenItems.map((item, idx) => {
-      // Match same quality id on playlist items if available
+      // Match same quality id on playlist items if available; a mixed
+      // result (TikTok photo post: photos + music) has different formats
+      // per item, so fall back to the same media type, then the item's
+      // own first format — never another item's format (its directUrl
+      // would download the wrong file).
       const matchedFormat =
-        item.formats.find((f) => f.id === chosenFormat.id) || chosenFormat;
+        item.formats.find((f) => f.id === chosenFormat.id) ||
+        item.formats.find((f) => f.mediaType === chosenFormat.mediaType) ||
+        item.formats[0] ||
+        chosenFormat;
       return {
         id: `task-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
         title: item.title,
@@ -888,6 +895,13 @@ export default function App() {
       setCurrentTrack(item);
       setCurrentTime(0);
       setDuration(item.durationSeconds || 0);
+
+      if (item.mediaType === 'image') {
+        // Photos have no playback: show them large on the player screen.
+        setIsPlaying(false);
+        if (navigateToPlayer) setScreen('player');
+        return;
+      }
       setIsPlaying(true);
 
       if (item.mediaType === 'video') {
@@ -1568,7 +1582,10 @@ export default function App() {
           isPlaying={isPlaying}
           progressPercent={progressPercent}
           onTogglePlay={() => {
-            if (currentTrack?.mediaType === 'video') {
+            if (
+              currentTrack?.mediaType === 'video' ||
+              currentTrack?.mediaType === 'image'
+            ) {
               setScreen('player');
               return;
             }

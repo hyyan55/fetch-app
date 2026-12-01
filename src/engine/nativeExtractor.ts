@@ -184,6 +184,28 @@ export class NativeExtractor implements Extractor {
     try {
       info = await Downloader.extractInfo({ url });
     } catch (err) {
+      // TikTok photo posts: yt-dlp rejects them outright, so they get
+      // their own extractor (page HTML -> image + music URLs). The
+      // plugin detects them first; a direct /photo/ link is also tried
+      // here when the error arrived empty (no code).
+      const code = (err as { code?: string } | null)?.code;
+      const looksLikePhotoPost =
+        code === 'tiktok_photo_unsupported' ||
+        /tiktok\.com\/@[^/]+\/photo\//i.test(url);
+      if (looksLikePhotoPost) {
+        try {
+          return await this.analysePhotoPost(url);
+        } catch (photoErr) {
+          const e = new Error(
+            pluginErrorMessage(
+              photoErr,
+              'تعذّر تحميل منشور الصور هذا. تأكد من الاتصال وحاول مجدداً.'
+            )
+          );
+          (e as Error & { errorDetail?: string }).errorDetail = describeError(photoErr);
+          throw e;
+        }
+      }
       const e = new Error(
         pluginErrorMessage(err, 'تعذر تحليل هذا الرابط حالياً. تأكد من الاتصال وحاول مجدداً.')
       );
@@ -235,6 +257,81 @@ export class NativeExtractor implements Extractor {
       formats,
     };
     return { isPlaylist: false, platform, items: [item] };
+  }
+
+  /** TikTok photo post: one selectable item per photo plus one for the
+   * music, so the sheet's select-all UI applies (pick one photo, all of
+   * them, or the audio alone). Presented as a playlist-shaped result. */
+  private async analysePhotoPost(url: string): Promise<AnalysisResult> {
+    const post = await Downloader.extractPhotoPost({ url });
+    const postId = post.id || `photo-${Date.now()}`;
+    const title = (post.title || '').trim();
+    const author = post.author || '';
+    const platform = mapExtractor('', url);
+    const items: AnalysedMediaItem[] = post.images.map((imageUrl, i) => ({
+      id: `photo-${i + 1}`,
+      videoId: postId,
+      title: `صورة ${i + 1}`,
+      author,
+      album: title,
+      platform,
+      sourceUrl: url,
+      durationSeconds: 0,
+      durationLabel: '',
+      thumbnail: imageUrl,
+      isPlaylistItem: true,
+      formats: [
+        {
+          id: 'direct-image',
+          mediaType: 'image',
+          label: 'صورة • JPG',
+          shortFormat: 'JPG',
+          extension: 'jpg',
+          quality: 'أصلية',
+          estimatedSizeMb: 0,
+          directUrl: imageUrl,
+          directFileName: `${postId}_${i + 1}.jpg`,
+        },
+      ],
+    }));
+    if (post.musicUrl) {
+      items.push({
+        id: 'photo-music',
+        videoId: postId,
+        title: post.musicTitle || 'موسيقى المنشور',
+        author,
+        album: title,
+        platform,
+        sourceUrl: url,
+        durationSeconds: 0,
+        durationLabel: '',
+        thumbnail: post.images[0] || '',
+        isPlaylistItem: true,
+        formats: [
+          {
+            id: 'direct-audio',
+            mediaType: 'audio',
+            label: 'MP3 • موسيقى المنشور',
+            shortFormat: 'MP3',
+            extension: 'mp3',
+            quality: 'موسيقى',
+            estimatedSizeMb: 0,
+            directUrl: post.musicUrl,
+            directFileName: `${postId}_music.mp3`,
+          },
+        ],
+      });
+    }
+    if (items.length === 0) {
+      throw new Error('لم أجد صوراً في هذا المنشور.');
+    }
+    return {
+      isPlaylist: true,
+      isPhotoPost: true,
+      playlistTitle: title || 'منشور صور تيك توك',
+      platform,
+      items,
+    };
   }
 
   async download(
@@ -299,22 +396,36 @@ export class NativeExtractor implements Extractor {
 
       let result;
       try {
-        result = await Downloader.download({
-          url: request.item.sourceUrl,
-          taskId,
-          videoId: request.item.videoId || '',
-          formatId: request.format.id,
-          audioOnly,
-          embedThumbnail: true,
-        });
+        if (request.format.directUrl) {
+          // TikTok photo/music: direct CDN file, no yt-dlp.
+          result = await Downloader.downloadFile({
+            url: request.format.directUrl,
+            taskId,
+            fileName:
+              request.format.directFileName ||
+              `${request.item.videoId || 'file'}.${request.format.extension}`,
+          });
+        } else {
+          result = await Downloader.download({
+            url: request.item.sourceUrl,
+            taskId,
+            videoId: request.item.videoId || '',
+            formatId: request.format.id,
+            audioOnly,
+            embedThumbnail: true,
+          });
+        }
       } finally {
         signal?.removeEventListener('abort', abortListener);
       }
 
       if (signal?.aborted) throw new Error('ABORTED');
 
-      const isAudio = audioOnly;
-      const ext = (result.name.split('.').pop() || request.format.extension) as 'mp4' | 'mp3';
+      const mediaType = request.format.mediaType;
+      const ext = (result.name.split('.').pop() || request.format.extension) as
+        | 'mp4'
+        | 'mp3'
+        | 'jpg';
       return {
         id: `dl-${Date.now()}`,
         title: request.item.title,
@@ -322,12 +433,15 @@ export class NativeExtractor implements Extractor {
         album: request.item.album || '',
         platform: request.item.platform,
         sourceUrl: request.item.sourceUrl,
-        mediaType: isAudio ? 'audio' : 'video',
+        mediaType,
         extension: ext,
         qualityLabel: request.format.quality,
-        formatSummary: isAudio
-          ? `صوت MP3 (${request.format.quality})`
-          : `فيديو MP4 (${request.format.quality})`,
+        formatSummary:
+          mediaType === 'image'
+            ? `صورة JPG (${request.format.quality})`
+            : mediaType === 'audio'
+              ? `صوت MP3 (${request.format.quality})`
+              : `فيديو MP4 (${request.format.quality})`,
         sizeMb: Number((result.size / MB).toFixed(1)),
         durationSeconds: request.item.durationSeconds,
         durationLabel: request.item.durationLabel,

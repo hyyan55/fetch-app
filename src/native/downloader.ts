@@ -88,10 +88,29 @@ export interface DownloadProgressPayload {
   speedBytesPerSec?: number;
 }
 
+/** A TikTok photo post, read straight from the post page (yt-dlp cannot
+ * handle photo posts at all). images are direct CDN jpg URLs, musicUrl is
+ * a direct MP3 file. */
+export interface NativePhotoPost {
+  isPhotoPost: boolean;
+  id: string;
+  title: string;
+  author: string;
+  images: string[];
+  musicUrl: string;
+  musicTitle: string;
+}
+
 export interface DownloaderPlugin {
   engineVersion(): Promise<{ ready: boolean; version: string; initError?: string | null }>;
   updateEngine(options: { nightly?: boolean }): Promise<{ status: string }>;
   extractInfo(options: { url: string }): Promise<NativeVideoInfo>;
+  extractPhotoPost(options: { url: string }): Promise<NativePhotoPost>;
+  downloadFile(options: {
+    url: string;
+    taskId: string;
+    fileName: string;
+  }): Promise<NativeDownloadResult>;
   download(options: {
     url: string;
     taskId: string;
@@ -178,6 +197,9 @@ const PLUGIN_CODE_MESSAGES: Record<string, string> = {
   cancelled: 'تم إلغاء التنزيل',
   tiktok_photo_unsupported:
     'منشور صور من تيك توك — غير مدعوم حالياً، المحرك يدعم روابط الفيديو فقط',
+  photo_fetch_failed:
+    'تعذّر تحميل صفحة منشور الصور — تحقق من الاتصال وحاول مجدداً',
+  photo_no_images: 'لم أجد صوراً في هذا المنشور — قد يكون خاصاً أو محمياً',
   save_failed: 'تعذّر حفظ الحالة',
   list_failed: 'تعذّر قراءة الملفات',
 };

@@ -15,15 +15,20 @@ export type MediaType = 'video' | 'audio' | 'image';
 
 export interface MediaFormatOption {
   id: string;
-  mediaType: 'video' | 'audio';
+  mediaType: 'video' | 'audio' | 'image';
   label: string; // e.g., "1080p Full HD", "MP3 320 kbps"
   shortFormat: string; // e.g., "MP4 (1080p)", "MP3 (320 kbps)"
-  extension: 'mp4' | 'mp3';
+  extension: 'mp4' | 'mp3' | 'jpg';
   quality: string; // e.g., "1080p", "320 kbps"
   estimatedSizeMb: number;
   /** Real pixel size, e.g. "1080×1920" — shown next to the size, or alone
    * when the size is unknown. */
   resolution?: string;
+  /** Direct file URL (no yt-dlp): TikTok photo-post images and their music
+   * are plain CDN files, downloaded with a straight HTTP GET. */
+  directUrl?: string;
+  /** File name to save a direct download as, e.g. "7713…_2.jpg". */
+  directFileName?: string;
 }
 
 export interface AnalysedMediaItem {
@@ -45,6 +50,10 @@ export interface AnalysedMediaItem {
 export interface AnalysisResult {
   isPlaylist: boolean;
   playlistTitle?: string;
+  /** A TikTok photo post is presented as a multi-item result (one item per
+   * photo + one for the music), so the sheet's select-all UI applies — but
+   * its labels differ from a video playlist's. */
+  isPhotoPost?: boolean;
   platform: PlatformName;
   items: AnalysedMediaItem[];
 }

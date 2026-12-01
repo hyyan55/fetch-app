@@ -49,16 +49,35 @@ export const AnalysisSheet: React.FC<AnalysisSheetProps> = ({
     () => firstItem?.formats.filter((f) => f.mediaType === 'audio') || [],
     [firstItem]
   );
+  const imageFormats = useMemo(
+    () => firstItem?.formats.filter((f) => f.mediaType === 'image') || [],
+    [firstItem]
+  );
 
-  const [formatTab, setFormatTab] = useState<'video' | 'audio'>(
-    videoFormats.length > 0 ? 'video' : 'audio'
+  const [formatTab, setFormatTab] = useState<'video' | 'audio' | 'image'>(
+    videoFormats.length > 0
+      ? 'video'
+      : audioFormats.length > 0
+        ? 'audio'
+        : 'image'
   );
   const [selectedFormatId, setSelectedFormatId] = useState<string>('');
 
   // Ensure valid active tab & default quality
   const activeTab =
-    formatTab === 'video' && videoFormats.length === 0 ? 'audio' : formatTab;
-  const visibleFormats = activeTab === 'video' ? videoFormats : audioFormats;
+    formatTab === 'video' && videoFormats.length === 0
+      ? audioFormats.length > 0
+        ? 'audio'
+        : 'image'
+      : formatTab === 'audio' && audioFormats.length === 0
+        ? 'image'
+        : formatTab;
+  const visibleFormats =
+    activeTab === 'video'
+      ? videoFormats
+      : activeTab === 'audio'
+        ? audioFormats
+        : imageFormats;
   const selectedFormat =
     firstItem?.formats.find((f) => f.id === selectedFormatId) ||
     visibleFormats[0] ||
@@ -110,9 +129,11 @@ export const AnalysisSheet: React.FC<AnalysisSheetProps> = ({
         <div className="px-5 py-3.5 border-b border-[#146C94]/10 dark:border-[#7FD1E8]/15 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-base font-bold text-[#0B2239] dark:text-white truncate">
-              {result.isPlaylist
-                ? STRINGS.analysis.playlistTitle
-                : STRINGS.analysis.sheetTitle}
+              {result.isPhotoPost
+                ? STRINGS.analysis.photoPostTitle
+                : result.isPlaylist
+                  ? STRINGS.analysis.playlistTitle
+                  : STRINGS.analysis.sheetTitle}
             </h2>
             <p className="text-xs text-[#146C94] dark:text-[#7FD1E8] font-medium mt-0.5">
               {result.platform} • {STRINGS.analysis.noWatermarkTag}
@@ -169,7 +190,10 @@ export const AnalysisSheet: React.FC<AnalysisSheetProps> = ({
                       {result.playlistTitle}
                     </h3>
                     <p className="text-xs text-[#0B2239]/65 dark:text-[#F2F7F9]/65 mt-0.5 tabular-nums">
-                      {selectedIds.length} / {result.items.length} {STRINGS.analysis.selectedItemsCount}
+                      {selectedIds.length} / {result.items.length}{' '}
+                      {result.isPhotoPost
+                        ? STRINGS.analysis.selectedPhotosCount
+                        : STRINGS.analysis.selectedItemsCount}
                     </p>
                   </div>
                 </div>
@@ -218,7 +242,8 @@ export const AnalysisSheet: React.FC<AnalysisSheetProps> = ({
                           {item.title}
                         </p>
                         <p className="text-[11px] text-[#0B2239]/60 dark:text-[#F2F7F9]/60 mt-0.5 tabular-nums">
-                          {item.author} • {item.durationLabel}
+                          {item.author}
+                          {item.durationLabel ? ` • ${item.durationLabel}` : ''}
                         </p>
                       </div>
                     </button>
@@ -270,7 +295,9 @@ export const AnalysisSheet: React.FC<AnalysisSheetProps> = ({
             <p className="text-xs font-bold text-[#0B2239]/75 dark:text-[#F2F7F9]/75 mb-2.5">
               {activeTab === 'video'
                 ? STRINGS.analysis.videoQualities
-                : STRINGS.analysis.audioQualities}
+                : activeTab === 'audio'
+                  ? STRINGS.analysis.audioQualities
+                  : STRINGS.analysis.imageQualities}
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
