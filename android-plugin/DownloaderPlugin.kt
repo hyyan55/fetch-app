@@ -43,6 +43,14 @@ import java.util.concurrent.ConcurrentHashMap
 @CapacitorPlugin(name = "Downloader")
 class DownloaderPlugin : Plugin() {
 
+    /** Mobile Chrome user agent for plain HTTP requests (TikTok page
+     * fetches, short-link resolution, direct file downloads). */
+    private companion object {
+        const val MOBILE_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+    }
+
     private var engineReady = false
     private var initError: String? = null
 
@@ -117,7 +125,7 @@ class DownloaderPlugin : Plugin() {
 
     private fun requireReady(call: PluginCall): Boolean {
         if (!engineReady) {
-            call.reject("engine_not_ready", initError ?: "جارٍ تهيئة محرك التنزيل، حاول بعد لحظات")
+            call.reject(initError ?: "جارٍ تهيئة محرك التنزيل، حاول بعد لحظات", "engine_not_ready")
             return false
         }
         return true
@@ -269,7 +277,7 @@ class DownloaderPlugin : Plugin() {
                     put("path", found.absolutePath)
                 })
             } catch (e: Exception) {
-                call.reject("list_failed", errMessage(e, "تعذّر قراءة الملفات"))
+                call.reject(errMessage(e, "تعذّر قراءة الملفات"), "list_failed")
             }
         }.start()
     }
@@ -289,7 +297,7 @@ class DownloaderPlugin : Plugin() {
                     put("initError", initError)
                 })
             } catch (e: Exception) {
-                call.reject("version_failed", errMessage(e, "تعذّر قراءة إصدار المحرك"))
+                call.reject(errMessage(e, "تعذّر قراءة إصدار المحرك"), "version_failed")
             }
         }.start()
     }
@@ -305,7 +313,7 @@ class DownloaderPlugin : Plugin() {
                 )
                 call.resolve(JSObject().apply { put("status", status?.name ?: "unknown") })
             } catch (e: Exception) {
-                call.reject("update_failed", errMessage(e, "فشل تحديث المحرك"))
+                call.reject(errMessage(e, "فشل تحديث المحرك"), "update_failed")
             }
         }.start()
     }
@@ -318,7 +326,7 @@ class DownloaderPlugin : Plugin() {
     fun extractInfo(call: PluginCall) {
         val url = call.getString("url") ?: return call.reject("missing_url")
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            return call.reject("invalid_url", "الرابط غير صالح — الصق رابطاً يبدأ بـ http")
+            return call.reject("الرابط غير صالح — الصق رابطاً يبدأ بـ http", "invalid_url")
         }
         if (!requireReady(call)) return
         Thread {
@@ -330,10 +338,7 @@ class DownloaderPlugin : Plugin() {
                 // /photo/ path) so the user gets the true reason instead
                 // of a misleading "check your connection".
                 if (isTiktokPhotoUrl(url)) {
-                    call.reject(
-                        "tiktok_photo_unsupported",
-                        "منشور صور من تيك توك — غير مدعوم حالياً، المحرك يدعم روابط الفيديو فقط"
-                    )
+                    call.reject("منشور صور من تيك توك — غير مدعوم حالياً، المحرك يدعم روابط الفيديو فقط", "tiktok_photo_unsupported")
                     return@Thread
                 }
                 val info = YoutubeDL.getInstance().getInfo(url)
@@ -344,7 +349,7 @@ class DownloaderPlugin : Plugin() {
                     if (playlist != null) {
                         call.resolve(playlist)
                     } else {
-                        call.reject("extract_failed", "تعذّر استخراج أي صيغة قابلة للتنزيل من هذا الرابط")
+                        call.reject("تعذّر استخراج أي صيغة قابلة للتنزيل من هذا الرابط", "extract_failed")
                     }
                     return@Thread
                 }
@@ -381,42 +386,58 @@ class DownloaderPlugin : Plugin() {
                     put("formats", formatsJson)
                 })
             } catch (e: YoutubeDLException) {
-                call.reject("extract_failed", errMessage(e, "تعذّر تحليل الرابط — تحقق من الرابط والاتصال وحاول مجدداً"))
+                call.reject(errMessage(e, "تعذّر تحليل الرابط — تحقق من الرابط والاتصال وحاول مجدداً"), "extract_failed")
             } catch (e: InterruptedException) {
-                call.reject("cancelled", errMessage(e, "تم الإلغاء"))
+                call.reject(errMessage(e, "تم الإلغاء"), "cancelled")
             } catch (e: Exception) {
-                call.reject("extract_failed", errMessage(e, "تعذّر تحليل الرابط — تحقق من الرابط والاتصال وحاول مجدداً"))
+                call.reject(errMessage(e, "تعذّر تحليل الرابط — تحقق من الرابط والاتصال وحاول مجدداً"), "extract_failed")
             }
         }.start()
     }
 
     /** True when the URL is a TikTok photo post. Short links
      * (vt.tiktok.com / vm.tiktok.com) hide the /photo/ path, so they are
-     * resolved first with a plain HTTP request (GET, body never read —
-     * only the final URL after redirects matters). Any resolve failure
-     * returns false, falling through to the normal yt-dlp path. */
+     * resolved first. NOTE: HttpURLConnection.getURL() returns the
+     * ORIGINAL url after redirects, so the chain is walked manually via
+     * Location headers — relying on conn.url silently never resolves
+     * a short link (proven 2026-12-01: vt.tiktok.com/ZSsHssCqY/ ->
+     * /photo/7713982816727387410, yet isTiktokPhotoUrl returned false).
+     * Any resolve failure returns false, falling through to the normal
+     * yt-dlp path. */
     private fun isTiktokPhotoUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (lower.contains("tiktok.com") && lower.contains("/photo/")) return true
         if (!(lower.contains("vt.tiktok.com") || lower.contains("vm.tiktok.com"))) return false
-        return try {
-            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-            conn.instanceFollowRedirects = true
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 10_000
-            conn.requestMethod = "GET"
-            conn.setRequestProperty(
-                "User-Agent",
-                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
-            )
-            conn.connect()
-            val finalUrl = conn.url.toString().lowercase()
-            conn.disconnect()
-            finalUrl.contains("/photo/")
-        } catch (_: Exception) {
-            false
+        val finalUrl = resolveFinalUrl(url) ?: return false
+        return finalUrl.lowercase().contains("/photo/")
+    }
+
+    /** Follows HTTP redirects manually (up to 5 hops) and returns the
+     * final URL, or null on any failure. */
+    private fun resolveFinalUrl(url: String): String? {
+        var current = url
+        repeat(5) {
+            try {
+                val conn = java.net.URL(current).openConnection() as java.net.HttpURLConnection
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 10_000
+                conn.requestMethod = "GET"
+                conn.setRequestProperty("User-Agent", MOBILE_UA)
+                conn.connect()
+                val code = conn.responseCode
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (code in 301..308 && !location.isNullOrEmpty()) {
+                    current = java.net.URL(java.net.URL(current), location).toString()
+                } else {
+                    return current
+                }
+            } catch (_: Exception) {
+                return null
+            }
         }
+        return current
     }
 
     // ------------------------------------------------------------------
@@ -436,11 +457,7 @@ class DownloaderPlugin : Plugin() {
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.requestMethod = "GET"
-            conn.setRequestProperty(
-                "User-Agent",
-                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
-            )
+            conn.setRequestProperty("User-Agent", MOBILE_UA)
             conn.connect()
             if (conn.responseCode != java.net.HttpURLConnection.HTTP_OK) return null
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -538,18 +555,12 @@ class DownloaderPlugin : Plugin() {
         Thread {
             try {
                 val html = httpGetText(url)
-                    ?: return@Thread call.reject(
-                        "photo_fetch_failed",
-                        "تعذّر تحميل صفحة منشور الصور — تحقق من الاتصال وحاول مجدداً"
-                    )
+                    ?: return@Thread call.reject("تعذّر تحميل صفحة منشور الصور — تحقق من الاتصال وحاول مجدداً", "photo_fetch_failed")
                 val post = parseTiktokPhotoPost(html)
-                    ?: return@Thread call.reject(
-                        "photo_no_images",
-                        "لم أجد صوراً في هذا المنشور — قد يكون خاصاً أو محمياً"
-                    )
+                    ?: return@Thread call.reject("لم أجد صوراً في هذا المنشور — قد يكون خاصاً أو محمياً", "photo_no_images")
                 call.resolve(post)
             } catch (e: Exception) {
-                call.reject("photo_fetch_failed", errMessage(e, "تعذّر قراءة منشور الصور"))
+                call.reject(errMessage(e, "تعذّر قراءة منشور الصور"), "photo_fetch_failed")
             }
         }.start()
     }
@@ -633,17 +644,14 @@ class DownloaderPlugin : Plugin() {
         val embedThumbnail = call.getBoolean("embedThumbnail", false) ?: false
         if (!requireReady(call)) return
         if (!hasAllFilesAccess()) {
-            call.reject(
-                "storage_permission",
-                "التنزيل يحتاج صلاحية الوصول لكل الملفات — امنحها من إعدادات التطبيق ثم أعد المحاولة"
-            )
+            call.reject("التنزيل يحتاج صلاحية الوصول لكل الملفات — امنحها من إعدادات التطبيق ثم أعد المحاولة", "storage_permission")
             return
         }
         Thread {
             try {
                 val outDir = downloadsDir()
                 if (!outDir.exists() && !outDir.mkdirs()) {
-                    call.reject("download_failed", "تعذّر إنشاء مجلد التنزيلات")
+                    call.reject("تعذّر إنشاء مجلد التنزيلات", "download_failed")
                     return@Thread
                 }
                 val req = YoutubeDLRequest(url)
@@ -707,7 +715,7 @@ class DownloaderPlugin : Plugin() {
                         else -> "فشل التنزيل (رمز الخروج ${resp.exitCode})"
                     }
                     Log.e("FETCH", "download failed url=$url format=$formatId exit=${resp.exitCode} err=$err out=$out")
-                    call.reject("download_failed", detail)
+                    call.reject(detail, "download_failed")
                     return@Thread
                 }
                 val files = outDir.listFiles() ?: emptyArray()
@@ -718,7 +726,7 @@ class DownloaderPlugin : Plugin() {
                     it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov", "mp3", "m4a")
                 }.maxByOrNull { it.lastModified() }
                 if (media == null) {
-                    call.reject("download_failed", "اكتمل التنزيل لكن لم يتم العثور على الملف")
+                    call.reject("اكتمل التنزيل لكن لم يتم العثور على الملف", "download_failed")
                     return@Thread
                 }
                 val base = media.nameWithoutExtension
@@ -736,16 +744,16 @@ class DownloaderPlugin : Plugin() {
                 })
             } catch (e: YoutubeDLException) {
                 Log.e("FETCH", "download failed url=$url", e)
-                call.reject("download_failed", errMessage(e, "فشل التنزيل — تحقق من الرابط والاتصال وحاول مجدداً"))
+                call.reject(errMessage(e, "فشل التنزيل — تحقق من الرابط والاتصال وحاول مجدداً"), "download_failed")
             } catch (e: YoutubeDL.CanceledException) {
                 // destroyProcessById is only called from cancel() (user action),
                 // so a cancelled process is a user cancel, not a failure.
-                call.reject("cancelled", "تم الإلغاء")
+                call.reject("تم الإلغاء", "cancelled")
             } catch (e: InterruptedException) {
-                call.reject("cancelled", errMessage(e, "تم الإلغاء"))
+                call.reject(errMessage(e, "تم الإلغاء"), "cancelled")
             } catch (e: Exception) {
                 Log.e("FETCH", "download failed url=$url", e)
-                call.reject("download_failed", errMessage(e, "فشل التنزيل — تحقق من الرابط والاتصال وحاول مجدداً"))
+                call.reject(errMessage(e, "فشل التنزيل — تحقق من الرابط والاتصال وحاول مجدداً"), "download_failed")
             }
         }.start()
     }
@@ -762,10 +770,7 @@ class DownloaderPlugin : Plugin() {
         val taskId = call.getString("taskId") ?: url.hashCode().toString()
         val fileName = call.getString("fileName") ?: return call.reject("missing_url")
         if (!hasAllFilesAccess()) {
-            call.reject(
-                "storage_permission",
-                "التنزيل يحتاج صلاحية الوصول لكل الملفات — امنحها من إعدادات التطبيق ثم أعد المحاولة"
-            )
+            call.reject("التنزيل يحتاج صلاحية الوصول لكل الملفات — امنحها من إعدادات التطبيق ثم أعد المحاولة", "storage_permission")
             return
         }
         Thread {
@@ -773,7 +778,7 @@ class DownloaderPlugin : Plugin() {
             try {
                 val outDir = downloadsDir()
                 if (!outDir.exists() && !outDir.mkdirs()) {
-                    call.reject("download_failed", "تعذّر إنشاء مجلد التنزيلات")
+                    call.reject("تعذّر إنشاء مجلد التنزيلات", "download_failed")
                     return@Thread
                 }
                 conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
@@ -781,15 +786,11 @@ class DownloaderPlugin : Plugin() {
                 conn.connectTimeout = 20_000
                 conn.readTimeout = 30_000
                 conn.requestMethod = "GET"
-                conn.setRequestProperty(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
-                        "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
-                )
+                conn.setRequestProperty("User-Agent", MOBILE_UA)
                 directDownloads[taskId] = conn
                 conn.connect()
                 if (conn.responseCode != java.net.HttpURLConnection.HTTP_OK) {
-                    call.reject("download_failed", "تعذّر تنزيل الملف (HTTP ${conn.responseCode})")
+                    call.reject("تعذّر تنزيل الملف (HTTP ${conn.responseCode})", "download_failed")
                     return@Thread
                 }
                 val total = conn.contentLengthLong.takeIf { it > 0 } ?: 0L
@@ -835,12 +836,12 @@ class DownloaderPlugin : Plugin() {
             } catch (e: java.io.IOException) {
                 // A disconnect() from cancel() surfaces as an IOException here.
                 if (cancelledDirectTasks.remove(taskId)) {
-                    call.reject("cancelled", "تم الإلغاء")
+                    call.reject("تم الإلغاء", "cancelled")
                 } else {
-                    call.reject("download_failed", errMessage(e, "فشل التنزيل — تحقق من الاتصال وحاول مجدداً"))
+                    call.reject(errMessage(e, "فشل التنزيل — تحقق من الاتصال وحاول مجدداً"), "download_failed")
                 }
             } catch (e: Exception) {
-                call.reject("download_failed", errMessage(e, "فشل التنزيل — تحقق من الاتصال وحاول مجدداً"))
+                call.reject(errMessage(e, "فشل التنزيل — تحقق من الاتصال وحاول مجدداً"), "download_failed")
             } finally {
                 directDownloads.remove(taskId)
                 try { conn?.disconnect() } catch (_: Exception) {}
@@ -898,7 +899,7 @@ class DownloaderPlugin : Plugin() {
                 }
                 call.resolve(JSObject().apply { put("files", arr) })
             } catch (e: Exception) {
-                call.reject("scan_failed", errMessage(e, "تعذّر قراءة مجلد التنزيلات"))
+                call.reject(errMessage(e, "تعذّر قراءة مجلد التنزيلات"), "scan_failed")
             }
         }.start()
     }
@@ -918,7 +919,7 @@ class DownloaderPlugin : Plugin() {
                 }?.forEach { it.delete() }
                 call.resolve(JSObject().apply { put("deleted", ok) })
             } catch (e: Exception) {
-                call.reject("delete_failed", errMessage(e, "تعذّر حذف الملف"))
+                call.reject(errMessage(e, "تعذّر حذف الملف"), "delete_failed")
             }
         }.start()
     }
@@ -931,17 +932,17 @@ class DownloaderPlugin : Plugin() {
             try {
                 val f = File(path)
                 if (!f.exists()) {
-                    call.reject("rename_failed", "الملف غير موجود")
+                    call.reject("الملف غير موجود", "rename_failed")
                     return@Thread
                 }
                 val safeName = newName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
                 val target = File(f.parentFile, safeName)
                 if (target.exists()) {
-                    call.reject("rename_failed", "يوجد ملف بنفس الاسم")
+                    call.reject("يوجد ملف بنفس الاسم", "rename_failed")
                     return@Thread
                 }
                 if (!f.renameTo(target)) {
-                    call.reject("rename_failed", "تعذّرت إعادة التسمية")
+                    call.reject("تعذّرت إعادة التسمية", "rename_failed")
                     return@Thread
                 }
                 val oldBase = f.nameWithoutExtension
@@ -959,7 +960,7 @@ class DownloaderPlugin : Plugin() {
                     put("thumbPath", newThumb)
                 })
             } catch (e: Exception) {
-                call.reject("rename_failed", errMessage(e, "تعذّرت إعادة التسمية"))
+                call.reject(errMessage(e, "تعذّرت إعادة التسمية"), "rename_failed")
             }
         }.start()
     }
@@ -971,17 +972,17 @@ class DownloaderPlugin : Plugin() {
             try {
                 val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
                 if (!ffmpegBin.exists() || !ffmpegBin.canExecute()) {
-                    call.reject("convert_failed", "محرك FFmpeg غير متاح على هذا الجهاز")
+                    call.reject("محرك FFmpeg غير متاح على هذا الجهاز", "convert_failed")
                     return@Thread
                 }
                 val input = File(path)
                 if (!input.exists()) {
-                    call.reject("convert_failed", "الملف غير موجود")
+                    call.reject("الملف غير موجود", "convert_failed")
                     return@Thread
                 }
                 val out = File(input.parentFile, "${input.nameWithoutExtension}.mp3")
                 if (out.exists()) {
-                    call.reject("convert_failed", "يوجد ملف MP3 بنفس الاسم")
+                    call.reject("يوجد ملف MP3 بنفس الاسم", "convert_failed")
                     return@Thread
                 }
                 val proc = ProcessBuilder(
@@ -991,7 +992,7 @@ class DownloaderPlugin : Plugin() {
                 val exit = proc.waitFor()
                 if (exit != 0 || !out.exists() || out.length() == 0L) {
                     out.delete()
-                    call.reject("convert_failed", "فشل تحويل الملف إلى MP3")
+                    call.reject("فشل تحويل الملف إلى MP3", "convert_failed")
                     return@Thread
                 }
                 scanIntoGallery(out.absolutePath)
@@ -1001,7 +1002,7 @@ class DownloaderPlugin : Plugin() {
                     put("size", out.length())
                 })
             } catch (e: Exception) {
-                call.reject("convert_failed", errMessage(e, "فشل تحويل الملف إلى MP3"))
+                call.reject(errMessage(e, "فشل تحويل الملف إلى MP3"), "convert_failed")
             }
         }.start()
     }
@@ -1025,7 +1026,7 @@ class DownloaderPlugin : Plugin() {
                 }
                 call.resolve(JSObject().apply { put("deleted", count) })
             } catch (e: Exception) {
-                call.reject("clear_failed", errMessage(e, "تعذّر مسح الملفات المؤقتة"))
+                call.reject(errMessage(e, "تعذّر مسح الملفات المؤقتة"), "clear_failed")
             }
         }.start()
     }
@@ -1045,13 +1046,13 @@ class DownloaderPlugin : Plugin() {
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(target).use { output -> input.copyTo(output) }
                     } ?: run {
-                        call.reject("cache_failed", "تعذّر قراءة ملف الحالة")
+                        call.reject("تعذّر قراءة ملف الحالة", "cache_failed")
                         return@Thread
                     }
                 }
                 call.resolve(JSObject().apply { put("path", target.absolutePath) })
             } catch (e: Exception) {
-                call.reject("cache_failed", errMessage(e, "تعذّر قراءة ملف الحالة"))
+                call.reject(errMessage(e, "تعذّر قراءة ملف الحالة"), "cache_failed")
             }
         }.start()
     }
@@ -1088,7 +1089,7 @@ class DownloaderPlugin : Plugin() {
     fun onStatusesFolderPicked(call: PluginCall, result: androidx.activity.result.ActivityResult) {
         val folder = call.getString("folder") ?: "standard"
         if (result.resultCode != Activity.RESULT_OK || result.data?.data == null) {
-            call.reject("cancelled", "لم يتم اختيار مجلد")
+            call.reject("لم يتم اختيار مجلد", "cancelled")
             return
         }
         val treeUri = result.data!!.data!!
@@ -1112,10 +1113,10 @@ class DownloaderPlugin : Plugin() {
         Thread {
             try {
                 val uriStr = prefs().getString(statusesUriKey(folder), null)
-                    ?: return@Thread call.reject("no_folder", "لم يتم اختيار مجلد الحالات بعد")
+                    ?: return@Thread call.reject("لم يتم اختيار مجلد الحالات بعد", "no_folder")
                 val treeUri = Uri.parse(uriStr)
                 val root = DocumentFile.fromTreeUri(context, treeUri)
-                    ?: return@Thread call.reject("no_folder", "تعذّر الوصول إلى المجلد المختار")
+                    ?: return@Thread call.reject("تعذّر الوصول إلى المجلد المختار", "no_folder")
                 val arr = JSArray()
                 for (doc in root.listFiles()) {
                     if (!doc.isFile) continue
@@ -1132,7 +1133,7 @@ class DownloaderPlugin : Plugin() {
                 }
                 call.resolve(JSObject().apply { put("statuses", arr) })
             } catch (e: Exception) {
-                call.reject("list_failed", errMessage(e, "تعذّر قراءة الملفات"))
+                call.reject(errMessage(e, "تعذّر قراءة الملفات"), "list_failed")
             }
         }.start()
     }
@@ -1164,7 +1165,7 @@ class DownloaderPlugin : Plugin() {
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(target).use { output -> input.copyTo(output) }
                     } ?: run {
-                        call.reject("save_failed", "تعذّر قراءة ملف الحالة")
+                        call.reject("تعذّر قراءة ملف الحالة", "save_failed")
                         return@Thread
                     }
                 }
@@ -1175,7 +1176,7 @@ class DownloaderPlugin : Plugin() {
                     put("size", target.length())
                 })
             } catch (e: Exception) {
-                call.reject("save_failed", errMessage(e, "تعذّر حفظ الحالة"))
+                call.reject(errMessage(e, "تعذّر حفظ الحالة"), "save_failed")
             }
         }.start()
     }

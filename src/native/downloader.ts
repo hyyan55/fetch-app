@@ -224,9 +224,15 @@ export function pluginErrorMessage(err: unknown, fallback: string): string {
   const raw = (err as { message?: unknown } | null)?.message;
   const message = typeof raw === 'string' ? raw.trim() : '';
   const isBareCode = message !== '' && /^[a-z][a-z0-9_]*$/.test(message);
-  if (typeof code === 'string' && PLUGIN_CODE_MESSAGES[code]) {
-    if (message && !isBareCode && message !== code) return translateYtdlpError(message);
-    return PLUGIN_CODE_MESSAGES[code];
+  // Capacitor's reject(msg, code) delivers (message, code); a single-arg
+  // reject carries the code as the message with no code field — recognise
+  // a known code in either slot.
+  const knownCode =
+    (typeof code === 'string' && PLUGIN_CODE_MESSAGES[code] ? code : null) ||
+    (isBareCode && PLUGIN_CODE_MESSAGES[message] ? message : null);
+  if (knownCode) {
+    if (message && !isBareCode && message !== knownCode) return translateYtdlpError(message);
+    return PLUGIN_CODE_MESSAGES[knownCode];
   }
   if (message && !isBareCode) return translateYtdlpError(message);
   return fallback;
