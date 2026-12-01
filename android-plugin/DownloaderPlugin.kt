@@ -405,7 +405,7 @@ class DownloaderPlugin : Plugin() {
                     req.addOption("-f", "bestvideo[height<=720]+bestaudio/best[height<=720]")
                 }
                 req.addOption("--write-thumbnail")
-                req.addOption("--convert-thumbnails-to", "jpg")
+                req.addOption("--convert-thumbnails", "jpg")
                 req.addOption("-o", File(outDir, "%(id)s.%(ext)s").absolutePath)
                 val resp = YoutubeDL.getInstance().execute(req, taskId) { progress, eta, _line ->
                     notifyListeners("downloadProgress", JSObject().apply {
