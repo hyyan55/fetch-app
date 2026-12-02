@@ -27,7 +27,9 @@ import com.yausername.ffmpeg.FFmpeg
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Downloader — the REAL FETCH engine.
@@ -48,11 +50,18 @@ class DownloaderPlugin : Plugin() {
     private companion object {
         const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
 
     private var engineReady = false
     private var initError: String? = null
+
+    /** Serializes yt-dlp self-updates. Updating the binary while another
+     * yt-dlp process is running can corrupt it, so auto-update only runs
+     * when no engine task is active. */
+    private val engineUpdateLock = Any()
+    private val activeEngineTasks = AtomicInteger(0)
+    @Volatile private var autoEngineUpdateAttempted = false
 
     /** Direct HTTP downloads (TikTok photos/music): taskId -> connection, so
      * cancel() can abort them the same way it kills yt-dlp processes. */
@@ -302,16 +311,67 @@ class DownloaderPlugin : Plugin() {
         }.start()
     }
 
+    /** Runs yt-dlp's self-update under the update lock. Returns the
+     * library status name, or null when the library reports none. */
+    private fun updateEngineLocked(nightly: Boolean): String? =
+        synchronized(engineUpdateLock) {
+            YoutubeDL.getInstance().updateYoutubeDL(
+                context,
+                if (nightly) YoutubeDL.UpdateChannel.NIGHTLY else YoutubeDL.UpdateChannel.STABLE
+            )?.name
+        }
+
+    /** True when the installed yt-dlp is older than yt-dlp's own 90-day
+     * freshness window. Versions are date-based (YYYY.MM.DD[.build]). */
+    private fun engineIsStale(): Boolean {
+        return try {
+            val version = YoutubeDL.getInstance().version(context) ?: return true
+            val parts = version.split(".")
+            if (parts.size < 3) return true
+            val year = parts[0].toIntOrNull() ?: return true
+            val month = parts[1].toIntOrNull() ?: return true
+            val day = parts[2].takeWhile { it.isDigit() }.toIntOrNull() ?: return true
+            val release = Calendar.getInstance().apply {
+                clear()
+                set(year, month - 1, day)
+            }
+            val ageMs = System.currentTimeMillis() - release.timeInMillis
+            ageMs > 90L * 24L * 60L * 60L * 1000L
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** TikTok breaks first when yt-dlp ages: the bundled 2025.11.12
+     * extractor fails current videos with "Unable to extract webpage
+     * video data" (plus the impersonation warning) because TikTok's
+     * page/challenge handling changed after that release. Before a
+     * TikTok analysis/download, self-update a stale engine once; if the
+     * update itself fails, fall through and let the old engine try. */
+    private fun ensureFreshEngineForTikTok(url: String) {
+        if (!url.lowercase().contains("tiktok.com")) return
+        if (autoEngineUpdateAttempted || activeEngineTasks.get() > 0) return
+        if (!engineIsStale()) return
+        autoEngineUpdateAttempted = true
+        try {
+            val status = updateEngineLocked(false)
+            Log.i("FETCH", "auto-updated stale yt-dlp before TikTok task: $status")
+        } catch (e: Exception) {
+            Log.w("FETCH", "auto yt-dlp update failed; continuing with bundled engine", e)
+        }
+    }
+
     @PluginMethod
     fun updateEngine(call: PluginCall) {
         val nightly = call.getBoolean("nightly", false) ?: false
         Thread {
             try {
-                val status = YoutubeDL.getInstance().updateYoutubeDL(
-                    context,
-                    if (nightly) YoutubeDL.UpdateChannel.NIGHTLY else YoutubeDL.UpdateChannel.STABLE
-                )
-                call.resolve(JSObject().apply { put("status", status?.name ?: "unknown") })
+                if (activeEngineTasks.get() > 0) {
+                    call.reject("انتظر انتهاء التنزيلات الحالية قبل تحديث المحرك", "engine_busy")
+                    return@Thread
+                }
+                val status = updateEngineLocked(nightly)
+                call.resolve(JSObject().apply { put("status", status ?: "unknown") })
             } catch (e: Exception) {
                 call.reject(errMessage(e, "فشل تحديث المحرك"), "update_failed")
             }
@@ -341,7 +401,13 @@ class DownloaderPlugin : Plugin() {
                     call.reject("منشور صور من تيك توك — غير مدعوم حالياً، المحرك يدعم روابط الفيديو فقط", "tiktok_photo_unsupported")
                     return@Thread
                 }
-                val info = YoutubeDL.getInstance().getInfo(url)
+                ensureFreshEngineForTikTok(url)
+                activeEngineTasks.incrementAndGet()
+                val info = try {
+                    YoutubeDL.getInstance().getInfo(url)
+                } finally {
+                    activeEngineTasks.decrementAndGet()
+                }
                 val formats = info.formats
                 if (formats.isNullOrEmpty()) {
                     // No formats: maybe a playlist (or an unextractable page).
@@ -458,6 +524,8 @@ class DownloaderPlugin : Plugin() {
             conn.readTimeout = timeoutMs
             conn.requestMethod = "GET"
             conn.setRequestProperty("User-Agent", MOBILE_UA)
+            conn.setRequestProperty("Referer", "https://www.tiktok.com/")
+            conn.setRequestProperty("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
             conn.connect()
             if (conn.responseCode != java.net.HttpURLConnection.HTTP_OK) return null
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -573,7 +641,12 @@ class DownloaderPlugin : Plugin() {
             req.addOption("--dump-single-json")
             req.addOption("--no-download")
             req.addOption("--no-warnings")
-            val resp = YoutubeDL.getInstance().execute(req)
+            activeEngineTasks.incrementAndGet()
+            val resp = try {
+                YoutubeDL.getInstance().execute(req)
+            } finally {
+                activeEngineTasks.decrementAndGet()
+            }
             if (resp.exitCode != 0) return null
             val json = JSONObject(resp.out)
             val entries = json.optJSONArray("entries") ?: return null
@@ -654,6 +727,7 @@ class DownloaderPlugin : Plugin() {
                     call.reject("تعذّر إنشاء مجلد التنزيلات", "download_failed")
                     return@Thread
                 }
+                ensureFreshEngineForTikTok(url)
                 val req = YoutubeDLRequest(url)
                 req.addOption("--no-playlist")
                 req.addOption("--no-warnings")
@@ -678,7 +752,9 @@ class DownloaderPlugin : Plugin() {
                 // downloaded/total stay cumulative across both parts.
                 var baseBytes = 0L
                 var currentTotalBytes = 0L
-                val resp = YoutubeDL.getInstance().execute(req, taskId) { progress, eta, line ->
+                activeEngineTasks.incrementAndGet()
+                val resp = try {
+                    YoutubeDL.getInstance().execute(req, taskId) { progress, eta, line ->
                     var downloadedBytes: Long? = null
                     var totalBytes: Long? = null
                     var speedBytesPerSec: Long? = null
@@ -696,14 +772,17 @@ class DownloaderPlugin : Plugin() {
                         }
                         speedBytesPerSec = parsedSpeed
                     }
-                    notifyListeners("downloadProgress", JSObject().apply {
-                        put("taskId", taskId)
-                        put("progress", progress)
-                        put("eta", eta)
-                        if (downloadedBytes != null) put("downloadedBytes", downloadedBytes)
-                        if (totalBytes != null) put("totalBytes", totalBytes)
-                        if (speedBytesPerSec != null) put("speedBytesPerSec", speedBytesPerSec)
-                    })
+                        notifyListeners("downloadProgress", JSObject().apply {
+                            put("taskId", taskId)
+                            put("progress", progress)
+                            put("eta", eta)
+                            if (downloadedBytes != null) put("downloadedBytes", downloadedBytes)
+                            if (totalBytes != null) put("totalBytes", totalBytes)
+                            if (speedBytesPerSec != null) put("speedBytesPerSec", speedBytesPerSec)
+                        })
+                    }
+                } finally {
+                    activeEngineTasks.decrementAndGet()
                 }
                 if (resp.exitCode != 0) {
                     // Some yt-dlp errors land on stdout, not stderr — read both.
@@ -787,6 +866,8 @@ class DownloaderPlugin : Plugin() {
                 conn.readTimeout = 30_000
                 conn.requestMethod = "GET"
                 conn.setRequestProperty("User-Agent", MOBILE_UA)
+                conn.setRequestProperty("Referer", "https://www.tiktok.com/")
+                conn.setRequestProperty("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
                 directDownloads[taskId] = conn
                 conn.connect()
                 if (conn.responseCode != java.net.HttpURLConnection.HTTP_OK) {

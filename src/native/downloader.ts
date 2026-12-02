@@ -190,6 +190,7 @@ const PLUGIN_CODE_MESSAGES: Record<string, string> = {
   storage_permission:
     'التنزيل يحتاج صلاحية الوصول لكل الملفات — امنحها من إعدادات التطبيق ثم أعد المحاولة',
   engine_not_ready: 'محرك التنزيل ما زال يتهيأ — انتظر لحظات وحاول مجدداً',
+  engine_busy: 'انتظر انتهاء التنزيلات الحالية قبل تحديث المحرك',
   download_failed: 'فشل التنزيل — تحقق من الرابط والاتصال وحاول مجدداً',
   extract_failed: 'تعذّر تحليل الرابط — تحقق من الرابط والاتصال وحاول مجدداً',
   missing_url: 'الرابط غير صحيح',
@@ -205,6 +206,18 @@ const PLUGIN_CODE_MESSAGES: Record<string, string> = {
 };
 
 const YTDLP_ERROR_TRANSLATIONS: Array<[string, string]> = [
+  [
+    'Unable to extract webpage video data',
+    'تيك توك منع تحليل الرابط بمحرك التنزيل الحالي — حدّث المحرك من الإعدادات وحاول مجدداً',
+  ],
+  [
+    'no impersonate target is available',
+    'محرك التنزيل يحتاج تحديثاً ليعمل مع تيك توك — حدّثه من الإعدادات وحاول مجدداً',
+  ],
+  [
+    'older than 90 days',
+    'محرك التنزيل قديم — حدّثه من الإعدادات وحاول مجدداً',
+  ],
   [
     "Sign in to confirm you're not a bot",
     'يوتيوب طلب تأكيد أنك لست روبوتاً — جرّب رابطاً آخر أو أعد المحاولة لاحقاً',
