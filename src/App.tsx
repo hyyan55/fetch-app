@@ -111,7 +111,9 @@ function mergeScannedFiles(
       thumbnail: f.thumbPath || prevItem?.thumbnail || '',
       createdAt: f.modified,
       isFavourite: prevItem?.isFavourite ?? false,
-      folderPath: downloadFolder,
+      folderPath: f.path.includes('/')
+        ? f.path.slice(0, f.path.lastIndexOf('/'))
+        : downloadFolder,
       coverArtEmbedded: prevItem?.coverArtEmbedded ?? false,
       accentSeed: prevItem?.accentSeed ?? 2,
       filePath: f.path,
@@ -571,7 +573,9 @@ export default function App() {
 
           const fullItem: DownloadedMediaItem = {
             ...completed,
-            folderPath: settings.downloadFolder,
+            folderPath: completed.filePath?.includes('/')
+              ? completed.filePath.slice(0, completed.filePath.lastIndexOf('/'))
+              : settings.downloadFolder,
             coverArtEmbedded: settings.embedCoverArt,
           };
 

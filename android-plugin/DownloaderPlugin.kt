@@ -2,6 +2,7 @@ package com.fetch.app.plugins
 
 import android.Manifest
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
@@ -9,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -146,15 +148,201 @@ class DownloaderPlugin : Plugin() {
     private fun errMessage(e: Exception, fallback: String): String =
         e.message?.takeIf { it.isNotBlank() } ?: fallback
 
-    /** Files written with the raw File API are invisible to Gallery apps
-     * until MediaScanner indexes them — without this the app says "saved"
-     * but the user finds nothing in the Gallery. Call after every
-     * successful write to a public folder. */
+    private fun mimeFor(ext: String): String? = when (ext.lowercase()) {
+        "mp4" -> "video/mp4"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "mov" -> "video/quicktime"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        else -> null
+    }
+
+    private fun galleryRelativePath(ext: String): String? = when (ext.lowercase()) {
+        "mp4", "mkv", "webm", "mov" -> "${Environment.DIRECTORY_MOVIES}/FETCH"
+        "jpg", "jpeg", "png", "webp" -> "${Environment.DIRECTORY_PICTURES}/FETCH"
+        "mp3", "m4a" -> "${Environment.DIRECTORY_MUSIC}/FETCH"
+        else -> null
+    }
+
+    private fun galleryCollection(ext: String): Uri? = when (ext.lowercase()) {
+        "mp4", "mkv", "webm", "mov" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        "jpg", "jpeg", "png", "webp" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        "mp3", "m4a" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        else -> null
+    }
+
+    private fun galleryDirs(): List<File> = listOf(
+        Environment.DIRECTORY_MOVIES,
+        Environment.DIRECTORY_PICTURES,
+        Environment.DIRECTORY_MUSIC
+    ).map { File(Environment.getExternalStoragePublicDirectory(it), "FETCH") }
+
+    /** Best-effort MediaScanner request with an explicit MIME type.
+     * Kept only as a fallback: on the user's Honor phone a scanFile()
+     * request for a file in Download/FETCH never indexed it, so the
+     * video played inside FETCH but was invisible in the Gallery and
+     * in the Files app's media views. publishToGallery() below is the
+     * real fix; this runs when publishing is not possible. */
     private fun scanIntoGallery(path: String) {
         try {
-            MediaScannerConnection.scanFile(context, arrayOf(path), null, null)
+            val mime = mimeFor(File(path).extension)
+            MediaScannerConnection.scanFile(
+                context,
+                arrayOf(path),
+                if (mime != null) arrayOf(mime) else null
+            ) { scannedPath, uri ->
+                Log.i("FETCH", "gallery scan $scannedPath -> $uri")
+            }
         } catch (e: Exception) {
             Log.w("Downloader", "MediaScanner failed for $path", e)
+        }
+    }
+
+    /** Publishes a finished download into the Gallery the official
+     * Android way: insert it into MediaStore (Video -> Movies/FETCH,
+     * Images -> Pictures/FETCH, Audio -> Music/FETCH) with DATE_TAKEN
+     * set to now, so it appears at the top of the Gallery immediately
+     * instead of depending on a MediaScanner request that may never
+     * index a raw File-API write in Download/FETCH. The staging copy
+     * in Download/FETCH is deleted once the published copy exists.
+     * Returns the published file, or the original file unchanged if
+     * publishing failed (the download itself must never be lost). */
+    private fun publishToGallery(file: File): File {
+        if (!file.isFile || file.length() == 0L) return file
+        val ext = file.extension.lowercase()
+        val mime = mimeFor(ext) ?: return file
+        val relativePath = galleryRelativePath(ext) ?: return file
+        val parent = file.parentFile
+        val alreadyInGallery = parent?.name == "FETCH" &&
+            parent.parentFile?.name?.let { it in setOf("Movies", "Pictures", "Music") } == true
+        if (alreadyInGallery) {
+            scanIntoGallery(file.absolutePath)
+            return file
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            try {
+                val publicDir = when (ext) {
+                    "jpg", "jpeg", "png", "webp" -> Environment.DIRECTORY_PICTURES
+                    "mp3", "m4a" -> Environment.DIRECTORY_MUSIC
+                    else -> Environment.DIRECTORY_MOVIES
+                }
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(publicDir),
+                    "FETCH"
+                )
+                if (!dir.exists()) dir.mkdirs()
+                var target = File(dir, file.name)
+                var n = 1
+                while (target.exists()) {
+                    target = File(dir, "${file.nameWithoutExtension}_$n.${file.extension}")
+                    n++
+                }
+                file.inputStream().use { input ->
+                    FileOutputStream(target).use { output -> input.copyTo(output) }
+                }
+                if (target.length() == file.length()) {
+                    file.delete()
+                    target.setLastModified(System.currentTimeMillis())
+                    scanIntoGallery(target.absolutePath)
+                    return target
+                }
+                target.delete()
+            } catch (e: Exception) {
+                Log.w("FETCH", "publishToGallery (pre-Q) failed for ${file.absolutePath}", e)
+            }
+            scanIntoGallery(file.absolutePath)
+            return file
+        }
+        val collection = galleryCollection(ext) ?: return file
+        var uri: Uri? = null
+        try {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                if (ext in setOf("mp4", "mkv", "webm", "mov", "jpg", "jpeg", "png", "webp")) {
+                    put(MediaStore.MediaColumns.DATE_TAKEN, System.currentTimeMillis())
+                }
+            }
+            uri = context.contentResolver.insert(collection, values)
+                ?: throw IllegalStateException("MediaStore insert returned null")
+            context.contentResolver.openOutputStream(uri)?.use { output ->
+                file.inputStream().use { input -> input.copyTo(output) }
+            } ?: throw IllegalStateException("MediaStore output stream unavailable")
+            val done = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            context.contentResolver.update(uri, done, null, null)
+            // MediaStore may dedupe the display name; resolve the real
+            // path so playback/share/delete keep working on the file
+            // that actually exists.
+            var publishedPath = ""
+            var publishedName = file.name
+            context.contentResolver.query(
+                uri,
+                arrayOf(
+                    MediaStore.MediaColumns.DATA,
+                    MediaStore.MediaColumns.DISPLAY_NAME
+                ),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    publishedPath = cursor.getString(0) ?: ""
+                    publishedName = cursor.getString(1) ?: publishedName
+                }
+            }
+            val published = if (publishedPath.isNotEmpty()) {
+                File(publishedPath)
+            } else {
+                File(
+                    File(Environment.getExternalStorageDirectory(), relativePath),
+                    publishedName
+                )
+            }
+            Log.i(
+                "FETCH",
+                "published to gallery: ${file.absolutePath} -> ${published.absolutePath}"
+            )
+            if (published.exists()) {
+                if (published.absolutePath != file.absolutePath) file.delete()
+                return published
+            }
+            // Insert succeeded but the path is not visible via the File
+            // API; keep the staging copy so nothing is lost.
+            return file
+        } catch (e: Exception) {
+            Log.w(
+                "FETCH",
+                "publishToGallery failed for ${file.absolutePath}; keeping original",
+                e
+            )
+            try {
+                uri?.let { context.contentResolver.delete(it, null, null) }
+            } catch (_: Exception) {
+            }
+            scanIntoGallery(file.absolutePath)
+            return file
+        }
+    }
+
+    /** Removes a file's MediaStore entry so deleting/renaming inside
+     * FETCH does not leave a ghost item in the Gallery. Best effort. */
+    private fun removeFromGallery(path: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val collection = galleryCollection(File(path).extension) ?: return
+        try {
+            context.contentResolver.delete(
+                collection,
+                "${MediaStore.MediaColumns.DATA}=?",
+                arrayOf(path)
+            )
+        } catch (e: Exception) {
+            Log.w("FETCH", "removeFromGallery failed for $path", e)
         }
     }
 
@@ -812,14 +1000,14 @@ class DownloaderPlugin : Plugin() {
                 val thumb = files.firstOrNull {
                     it.nameWithoutExtension == base && it.extension.lowercase() == "jpg"
                 }
-                scanIntoGallery(media.absolutePath)
+                val published = publishToGallery(media)
                 call.resolve(JSObject().apply {
                     put("taskId", taskId)
-                    put("path", media.absolutePath)
-                    put("name", media.name)
-                    put("size", media.length())
+                    put("path", published.absolutePath)
+                    put("name", published.name)
+                    put("size", published.length())
                     put("thumbPath", thumb?.absolutePath ?: "")
-                    put("dir", outDir.absolutePath)
+                    put("dir", published.parentFile?.absolutePath ?: outDir.absolutePath)
                 })
             } catch (e: YoutubeDLException) {
                 Log.e("FETCH", "download failed url=$url", e)
@@ -905,14 +1093,14 @@ class DownloaderPlugin : Plugin() {
                         }
                     }
                 }
-                scanIntoGallery(outFile.absolutePath)
+                val published = publishToGallery(outFile)
                 call.resolve(JSObject().apply {
                     put("taskId", taskId)
-                    put("path", outFile.absolutePath)
-                    put("name", outFile.name)
-                    put("size", outFile.length())
+                    put("path", published.absolutePath)
+                    put("name", published.name)
+                    put("size", published.length())
                     put("thumbPath", "")
-                    put("dir", outDir.absolutePath)
+                    put("dir", published.parentFile?.absolutePath ?: outDir.absolutePath)
                 })
             } catch (e: java.io.IOException) {
                 // A disconnect() from cancel() surfaces as an IOException here.
@@ -950,25 +1138,62 @@ class DownloaderPlugin : Plugin() {
     fun scanDownloads(call: PluginCall) {
         Thread {
             try {
-                val outDir = downloadsDir()
-                val files = outDir.listFiles() ?: emptyArray()
+                val legacyDir = downloadsDir()
                 val mediaExts = setOf("mp4", "mkv", "webm", "mov", "mp3", "m4a", "jpg")
-                val arr = JSArray()
-                for (f in files.sortedByDescending { it.lastModified() }) {
-                    if (!f.isFile) continue
+                val avExts = setOf("mp4", "mkv", "webm", "mov", "mp3", "m4a")
+                // One-time migration: downloads made before the Gallery
+                // fix sit in Download/FETCH (and saved statuses in its
+                // Statuses subfolder) where the Gallery never indexed
+                // them. Publish them into Movies/Pictures/Music FETCH
+                // so they appear in the Gallery without re-downloading.
+                // Cover thumbnails (a .jpg sharing a media file's name)
+                // stay in Download/FETCH; they are not library items.
+                if (hasAllFilesAccess()) {
+                    val legacyFiles = (
+                        (legacyDir.listFiles()?.toList() ?: emptyList()) +
+                            (statusesDir().listFiles()?.toList() ?: emptyList())
+                        ).filter { it.isFile }
+                    val galleryFiles = galleryDirs().flatMap { dir ->
+                        dir.listFiles()?.filter { it.isFile } ?: emptyList()
+                    }
+                    val avBases = (legacyFiles + galleryFiles)
+                        .filter { it.extension.lowercase() in avExts }
+                        .map { it.nameWithoutExtension }
+                        .toSet()
+                    legacyFiles.forEach { f ->
+                        val ext = f.extension.lowercase()
+                        val isThumb = ext == "jpg" && f.nameWithoutExtension in avBases
+                        if (!isThumb && ext in mediaExts) publishToGallery(f)
+                    }
+                }
+                val allFiles = (listOf(legacyDir) + galleryDirs()).flatMap { dir ->
+                    dir.listFiles()?.filter { it.isFile } ?: emptyList()
+                }
+                val avBases = allFiles
+                    .filter { it.extension.lowercase() in avExts }
+                    .map { it.nameWithoutExtension }
+                    .toSet()
+                // Dedupe by name, preferring the published Gallery copy
+                // over a leftover staging copy in Download/FETCH.
+                val byName = LinkedHashMap<String, File>()
+                for (f in allFiles.sortedBy { if (it.parentFile == legacyDir) 1 else 0 }) {
                     val ext = f.extension.lowercase()
                     if (ext !in mediaExts) continue
-                    // A .jpg next to a media file with the same name is a cover
-                    // thumbnail, not a library item; a standalone .jpg (e.g. a
-                    // saved WhatsApp image) IS a library item.
-                    if (ext == "jpg") {
-                        val isThumb = files.any {
-                            it != f && it.nameWithoutExtension == f.nameWithoutExtension &&
-                                it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov", "mp3", "m4a")
-                        }
-                        if (isThumb) continue
+                    // A .jpg with the same name as a media file is a cover
+                    // thumbnail, not a library item; a standalone .jpg
+                    // (e.g. a saved WhatsApp image) IS a library item.
+                    if (ext == "jpg" && f.nameWithoutExtension in avBases) continue
+                    if (!byName.containsKey(f.name)) byName[f.name] = f
+                }
+                val arr = JSArray()
+                for (f in byName.values.sortedByDescending { it.lastModified() }) {
+                    val ext = f.extension.lowercase()
+                    val thumbInLegacy = File(legacyDir, "${f.nameWithoutExtension}.jpg")
+                    val thumb = if (thumbInLegacy.exists()) {
+                        thumbInLegacy
+                    } else {
+                        File(f.parentFile, "${f.nameWithoutExtension}.jpg")
                     }
-                    val thumb = File(outDir, "${f.nameWithoutExtension}.jpg")
                     arr.put(JSObject().apply {
                         put("name", f.name)
                         put("path", f.absolutePath)
@@ -993,11 +1218,18 @@ class DownloaderPlugin : Plugin() {
                 val f = File(path)
                 val base = f.nameWithoutExtension
                 val dir = f.parentFile
+                // Remove the Gallery entry first so no ghost item is
+                // left behind, then the file itself if it remains.
+                removeFromGallery(path)
                 var ok = true
                 if (f.exists()) ok = f.delete()
-                dir?.listFiles()?.filter {
-                    it.nameWithoutExtension == base && it.extension.lowercase() == "jpg"
-                }?.forEach { it.delete() }
+                // Cover thumbnail lives in Download/FETCH even when the
+                // media file itself was published to Movies/FETCH etc.
+                listOfNotNull(dir, downloadsDir()).distinct().forEach { d ->
+                    d.listFiles()?.filter {
+                        it.nameWithoutExtension == base && it.extension.lowercase() == "jpg"
+                    }?.forEach { it.delete() }
+                }
                 call.resolve(JSObject().apply { put("deleted", ok) })
             } catch (e: Exception) {
                 call.reject(errMessage(e, "تعذّر حذف الملف"), "delete_failed")
@@ -1026,14 +1258,19 @@ class DownloaderPlugin : Plugin() {
                     call.reject("تعذّرت إعادة التسمية", "rename_failed")
                     return@Thread
                 }
+                // Keep the Gallery in sync with the new name.
+                removeFromGallery(path)
+                scanIntoGallery(target.absolutePath)
                 val oldBase = f.nameWithoutExtension
                 val newBase = target.nameWithoutExtension
                 var newThumb = ""
-                f.parentFile?.listFiles()?.filter {
-                    it.nameWithoutExtension == oldBase && it.extension.lowercase() == "jpg"
-                }?.forEach {
-                    val t = File(it.parentFile, "$newBase.jpg")
-                    if (it.renameTo(t)) newThumb = t.absolutePath
+                listOfNotNull(f.parentFile, downloadsDir()).distinct().forEach { d ->
+                    d.listFiles()?.filter {
+                        it.nameWithoutExtension == oldBase && it.extension.lowercase() == "jpg"
+                    }?.forEach {
+                        val t = File(it.parentFile, "$newBase.jpg")
+                        if (it.renameTo(t)) newThumb = t.absolutePath
+                    }
                 }
                 call.resolve(JSObject().apply {
                     put("path", target.absolutePath)
@@ -1076,11 +1313,11 @@ class DownloaderPlugin : Plugin() {
                     call.reject("فشل تحويل الملف إلى MP3", "convert_failed")
                     return@Thread
                 }
-                scanIntoGallery(out.absolutePath)
+                val published = publishToGallery(out)
                 call.resolve(JSObject().apply {
-                    put("path", out.absolutePath)
-                    put("name", out.name)
-                    put("size", out.length())
+                    put("path", published.absolutePath)
+                    put("name", published.name)
+                    put("size", published.length())
                 })
             } catch (e: Exception) {
                 call.reject(errMessage(e, "فشل تحويل الملف إلى MP3"), "convert_failed")
@@ -1250,11 +1487,11 @@ class DownloaderPlugin : Plugin() {
                         return@Thread
                     }
                 }
-                scanIntoGallery(target.absolutePath)
+                val published = publishToGallery(target)
                 call.resolve(JSObject().apply {
-                    put("path", target.absolutePath)
-                    put("name", target.name)
-                    put("size", target.length())
+                    put("path", published.absolutePath)
+                    put("name", published.name)
+                    put("size", published.length())
                 })
             } catch (e: Exception) {
                 call.reject(errMessage(e, "تعذّر حفظ الحالة"), "save_failed")

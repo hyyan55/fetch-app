@@ -211,7 +211,7 @@ export const STRINGS = {
     themeLight: 'فاتح',
     themeDark: 'داكن',
     selectDownloadFolder: 'مجلد التنزيلات',
-    downloadFolderNote: 'تُحفظ كل الملفات في مجلد التنزيلات على جهازك.',
+    downloadFolderNote: 'الفيديوهات تُحفظ في Movies/FETCH وتظهر في المعرض، والصور في Pictures/FETCH، والصوت في Music/FETCH.',
     engineUpdateLabel: 'تحديث محرك التنزيل',
     engineUpdateDesc: 'ينزّل أحدث نسخة من محرك yt-dlp لإصلاح أي عطل في يوتيوب دون انتظار تحديث التطبيق.',
     engineVersionLabel: 'إصدار المحرك',
@@ -254,7 +254,7 @@ export const STRINGS = {
     gateTitle: 'صلاحية الوصول لكل الملفات',
     gateBody:
       'عشان التطبيق يشتغل صح، يحتاج صلاحية «الوصول لكل الملفات». بدونها ما بيقدر يحفظ التنزيلات ولا يعرض حالات واتساب.',
-    gateReason1: 'حفظ التنزيلات في مجلد التنزيلات (Download/FETCH) عشان تلقاها بسهولة',
+    gateReason1: 'حفظ التنزيلات في المعرض (Movies/FETCH للفيديو) عشان تلقاها بسهولة',
     gateReason2: 'عرض حالات واتساب تلقائياً بدون ما تختار مجلد',
     gatePrivacy: 'الصلاحية بتتفعل مرة واحدة من الإعدادات، والتطبيق ما بيرسل ملفاتك لأي مكان.',
     granted: 'تم منح صلاحية الوصول لكل الملفات',
